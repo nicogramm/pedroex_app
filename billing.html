@@ -291,6 +291,42 @@ body.dark .deduction-item{border-bottom-color:rgba(255,255,255,0.04)}
 .pay-hist{background:var(--bg2);border-radius:12px;padding:10px 12px;margin-bottom:8px;font-size:12px;color:var(--text2);line-height:1.6}
 .pay-hist b{color:var(--text)}
 .pay-mode{margin-top:6px;font-size:12px;padding:9px}
+.link-card{border:2px solid var(--orange);border-radius:14px;padding:12px;margin-bottom:10px}
+.link-card.done{border-color:var(--blue)}
+.link-title{font-size:13px;font-weight:700;color:var(--text);margin-bottom:4px}
+.link-sub{font-size:11px;color:var(--text2);line-height:1.5;margin-bottom:8px}
+.link-card .fi{font-size:12px;padding:10px}
+.pay-summary{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.pill{font-size:11px;font-weight:700;padding:5px 10px;border-radius:20px;background:var(--bg2);color:var(--text2)}
+.pill.good{background:rgba(22,163,74,0.15);color:var(--green)}
+.pill.bad{background:rgba(179,37,51,0.15);color:var(--red)}
+.slip-card{background:var(--bg2);border-radius:16px;padding:12px;margin-bottom:14px}
+.slip-head{display:flex;justify-content:space-between;gap:10px}
+.slip-title,.slip-amount{font-size:15px;font-weight:700;color:var(--text)}
+.slip-meta{font-size:10px;color:var(--text3)}
+.slip-links{display:flex;gap:14px;align-items:center;margin:8px 0}
+.slip-links a,.slip-links button{font-size:11px;font-weight:600;color:var(--blue);background:none;border:none;text-decoration:none;cursor:pointer;font-family:Inter,sans-serif;padding:2px 0}
+.slip-row{display:grid;grid-template-columns:1fr 1.25fr 1fr 1.25fr;gap:4px;align-items:center;font-size:11px;color:var(--text);text-align:right;font-variant-numeric:tabular-nums}
+.slip-row>div:first-child{text-align:left}
+.slip-th{font-size:9px;font-weight:700;text-transform:uppercase;color:var(--text3);padding:0 8px 4px 11px}
+.slip-line{background:var(--bg);border-left:3px solid var(--green);border-radius:8px;padding:7px 8px;margin-bottom:4px}
+.slip-line.bad{border-left-color:var(--red)}
+.slip-line.warn{border-left-color:var(--orange)}
+.slip-line.skip{border-left-color:var(--text3)}
+.slip-line .slip-row{cursor:pointer}
+.slip-inv{font-size:14px;font-weight:700}
+.slip-net{font-weight:700}
+.slip-tax{color:var(--red)}
+.slip-note{font-size:10px;font-weight:600;color:var(--green);margin-top:2px}
+.slip-line.bad .slip-note{color:var(--red)}
+.slip-line.warn .slip-note{color:var(--orange)}
+.slip-line.skip .slip-note{color:var(--text2)}
+.slip-edit{margin-top:8px}
+.slip-total{font-weight:700;padding:6px 8px 0 11px;border-top:2px solid var(--text3);margin-top:6px}
+.slip-check{font-size:11px;font-weight:700;margin-top:6px}
+.slip-check.ok{color:var(--green)}
+.slip-check.bad{color:var(--red)}
+.kv{display:flex;justify-content:space-between;align-items:center;gap:8px}
 </style>
 </head>
 <body>
@@ -2032,6 +2068,7 @@ async function readSlipWithVision(file, key) {
 // ═══ PAYMENT REVIEW & SAVE ════════════════════════════
 var paySlips = [];     // slips under review (amounts in centavos)
 var payManual = {};    // soaNum -> 'skip' | 'replace' | 'add' (when a manual record already exists)
+var payLinks = {};     // unmatched invoice base -> { from: sent SOA #, to: corrected SOA # }
 
 var OCR_PASSES = [[3000,30,0.85],[2400,20,0.90],[3000,40,0.88]];
 
@@ -2095,42 +2132,82 @@ async function readPaymentImages(fileList) {
 function blankLine() { return { invoice:'', gross:0, vatable:0, inputTax:0, deduction:0, wht:0, net:0 }; }
 
 function manualSlip() {
-  paySlips = [{ name:'Manual entry', checkNo:'', checkDate:'', reference:'', amount:0, totalNet:0, lines:[blankLine()] }];
+  paySlips = [{ name:'Manual entry', checkNo:'', checkDate:'', reference:'', amount:0, totalNet:0, lines:[Object.assign(blankLine(), { open:true })] }];
   payManual = {};
   fetchSoaAndPayments().then(function(d) {
     allSOAs = d.soas; soaPayments = d.pays; renderSOAMonitor(); openPayReview();
   }).catch(function(e){ showToast('❌ ' + e.message); });
 }
 
+function soaTail(soaNum) {
+  var parts = soaNum.split('_');
+  return parts.length > 1 ? parts[parts.length - 1] : soaNum.slice(-3);
+}
+
 function soaCandidates(invoice, soas) {
   var m = String(invoice).match(/^(\d{1,3})A?$/i);
   if (!m) return [];
-  return soas.filter(function(r) {
-    var parts = r.soaNum.split('_');
-    var tail = parts.length > 1 ? parts[parts.length - 1] : r.soaNum.slice(-3);
-    return parseInt(tail, 10) === parseInt(m[1], 10);
-  });
+  return soas.filter(function(r){ return parseInt(soaTail(r.soaNum), 10) === parseInt(m[1], 10); });
+}
+
+// "501466_0381" + invoice 391 → "501466_0391"
+function renamedSoaNum(oldNum, base) {
+  var tail = soaTail(oldNum);
+  var next = String(parseInt(base, 10));
+  while (next.length < tail.length) next = '0' + next;
+  return oldNum.slice(0, oldNum.length - tail.length) + next;
+}
+
+function linkProblem(link, base, soas, ledger, direct) {
+  var from = soas.find(function(r){ return r.soaNum === link.from; });
+  if (!from) return 'The chosen SOA no longer exists';
+  if (ledger.some(function(p){ return p.soaNum === link.from; })) return 'The chosen SOA already has slip payments';
+  if (direct[link.from]) return 'The chosen SOA already matches another invoice';
+  if (link.to === link.from) return '';
+  if (!/^\d+_\d+$/.test(link.to) || parseInt(soaTail(link.to), 10) !== parseInt(base, 10)) return 'The new SOA number must end in ' + base;
+  if (soas.some(function(r){ return r.soaNum === link.to; })) return 'SOA ' + link.to + ' already exists';
+  return '';
 }
 
 // Check every line; only lines without problems can be saved
 function evaluatePay(slips, soas, ledger) {
-  var seen = {}, used = {};
-  ledger.forEach(function(p){ seen[p.key] = 'ledger'; });
+  var seen = {}, used = {}, direct = {}, unmatched = {};
+  ledger.forEach(function(p){ seen[p.key] = 'ledger'; direct[p.soaNum] = true; });
+  slips.forEach(function(s) {
+    s.lines.forEach(function(l) { soaCandidates(l.invoice, soas).forEach(function(r){ direct[r.soaNum] = true; }); });
+  });
+  // Sent SOAs that can still be what an unmatched invoice refers to
+  var openSoas = soas.filter(function(r) {
+    var state = soaInfo(r).state;
+    return !direct[r.soaNum] && (state === 'unpaid' || state === 'short');
+  });
+
   var rows = [];
   slips.forEach(function(s, si) {
     s.lines.forEach(function(l, li) {
-      var e = { si:si, li:li, slip:s, line:l, problem:'', skipped:false };
+      var e = { si:si, li:li, slip:s, line:l, problem:'', skipped:false, newNum:'' };
       var cands = soaCandidates(l.invoice, soas);
+      var validInvoice = /^\d{3}A?$/.test(l.invoice), base = l.invoice.replace('A', ''), link = payLinks[base];
       e.cands = cands;
       e.soa = cands.length === 1 ? cands[0] : cands.find(function(c){ return c.soaNum === l.soaNum; });
       e.key = s.checkNo + '|' + l.invoice;
+      if (validInvoice && !cands.length && seen[e.key] !== 'ledger') {
+        // Base and "A" lines are asked about together
+        var u = unmatched[base] || (unmatched[base] = { base:base, invoices:[], gross:0 });
+        u.invoices.push(l.invoice); u.gross += l.gross;
+        if (link) e.soa = soas.find(function(r){ return r.soaNum === link.from; });
+      }
       if (!s.checkNo) e.problem = 'Enter the Check Number';
       else if (!/^\d{4}-\d\d-\d\d$/.test(s.checkDate)) e.problem = 'Enter the check date';
-      else if (!/^\d{3}A?$/.test(l.invoice)) e.problem = 'Enter the InvoiceNo (e.g. 394 or 394A)';
+      else if (!validInvoice) e.problem = 'Enter the InvoiceNo (e.g. 394 or 394A)';
       else if (!slipLineOk(l)) e.problem = 'Mismatch: Gross − Deduction − Tax ≠ Net';
-      else if (seen[e.key] === 'ledger') e.problem = 'This line was already recorded';
+      else if (seen[e.key] === 'ledger') { e.problem = 'This line was already recorded'; e.recorded = true; }
       else if (seen[e.key]) e.problem = 'Duplicate in this upload';
-      else if (!cands.length) e.problem = 'No SOA ending in ' + l.invoice.replace('A','');
+      else if (!cands.length && !link) { e.problem = 'No SOA match — choose it at the top'; e.needsLink = true; }
+      else if (!cands.length) {
+        e.problem = linkProblem(link, base, soas, ledger, direct);
+        if (e.problem) e.needsLink = true; else if (link.to !== link.from) e.newNum = link.to;
+      }
       else if (!e.soa) e.problem = 'More than one SOA matches — choose one';
       if (!e.problem) seen[e.key] = 'upload';
       rows.push(e);
@@ -2142,7 +2219,7 @@ function evaluatePay(slips, soas, ledger) {
     if (!used[num]) {
       var manual = (cents(e.soa.amtReceived) || cents(e.soa.deductions) || e.soa.status === 'Paid')
                    && !ledger.some(function(p){ return p.soaNum === num; });
-      used[num] = { soa:e.soa, lines:[], manual:!!manual, mode: manual ? (payManual[num] || 'skip') : 'add' };
+      used[num] = { soa:e.soa, newNum:e.newNum, lines:[], manual:!!manual, mode: manual ? (payManual[num] || 'skip') : 'add' };
     }
     used[num].lines.push(e);
     e.skipped = used[num].mode === 'skip';
@@ -2157,10 +2234,15 @@ function evaluatePay(slips, soas, ledger) {
     g.state = classifySOA(cents(r.grandTotal), g.net, g.ded, 'Pending');
     return g;
   });
-  return { rows:rows, groups:groups, save:rows.filter(function(e){ return !e.problem && !e.skipped; }) };
+  return { rows:rows, groups:groups, openSoas:openSoas, unmatched:Object.keys(unmatched).map(function(k){ return unmatched[k]; }),
+           save:rows.filter(function(e){ return !e.problem && !e.skipped; }) };
 }
 
-function openPayReview() { renderPayReview(); document.getElementById('pay-sheet').classList.add('open'); }
+function openPayReview() {
+  payLinks = {};
+  renderPayReview();
+  document.getElementById('pay-sheet').classList.add('open');
+}
 function closePayReview() {
   paySlips.forEach(function(s){ if (s.url) URL.revokeObjectURL(s.url); });
   paySlips = []; document.getElementById('pay-sheet').classList.remove('open');
@@ -2185,82 +2267,155 @@ function setLine(si, li, field, value) {
   l.unsure = false;
   renderPayReview();
 }
-function addLine(si) { paySlips[si].lines.push(blankLine()); renderPayReview(); }
+function addLine(si) { var l = blankLine(); l.open = true; paySlips[si].lines.push(l); renderPayReview(); }
 function delLine(si, li) { paySlips[si].lines.splice(li, 1); renderPayReview(); }
+function toggleLine(si, li) { var l = paySlips[si].lines[li]; l.open = !l.open; renderPayReview(); }
+function toggleHead(si) { paySlips[si].editHead = !paySlips[si].editHead; renderPayReview(); }
 function setManualMode(num, mode) { payManual[num] = mode; renderPayReview(); }
+function setLink(base, from) {
+  var soa = allSOAs.find(function(r){ return r.soaNum === from; });
+  if (soa) payLinks[base] = { from:from, to:renamedSoaNum(from, base) };
+  else delete payLinks[base];
+  renderPayReview();
+}
+function setLinkNumber(base, to) { if (payLinks[base]) payLinks[base].to = to.trim(); renderPayReview(); }
 
-function renderPayReview() {
-  var ev = evaluatePay(paySlips, allSOAs, soaPayments);
-  var body = document.getElementById('pay-body');
-  var scroller = body.parentNode, top = scroller.scrollTop;
+function plain(c) { return (c / 100).toLocaleString('en-PH', { minimumFractionDigits:2, maximumFractionDigits:2 }); }
+
+// Unmatched invoices: ask which sent SOA each one belongs to
+function linkCards(ev) {
+  return ev.unmatched.map(function(u) {
+    var link = payLinks[u.base];
+    var options = ev.openSoas.filter(function(r) {
+      return !Object.keys(payLinks).some(function(b){ return b !== u.base && payLinks[b].from === r.soaNum; });
+    }).sort(function(a, b) {
+      return Math.abs(cents(a.grandTotal) - u.gross) - Math.abs(cents(b.grandTotal) - u.gross);
+    });
+    var chosen = link && allSOAs.find(function(r){ return r.soaNum === link.from; });
+    var diff = chosen ? u.gross - cents(chosen.grandTotal) : 0;
+    return '<div class="link-card' + (chosen ? ' done' : '') + '" data-base="' + esc(u.base) + '">'
+      + '<div class="link-title">❓ Invoice ' + esc(u.invoices.join(' + ')) + ': no matching SOA</div>'
+      + '<div class="link-sub">Gross on slip: <b>' + money(u.gross) + '</b>. First check the number on the photo. If it is correct, which sent SOA is it?</div>'
+      + '<select class="fi link-select" onchange="setLink(\'' + u.base + '\', this.value)"><option value="">— not in the list (leave out) —</option>'
+      + options.map(function(r) {
+          var same = near(cents(r.grandTotal), u.gross);
+          return '<option value="' + esc(r.soaNum) + '"' + (link && link.from === r.soaNum ? ' selected' : '') + '>'
+            + (same ? '★ ' : '') + esc(r.soaNum) + ' · ' + formatCurrency(r.grandTotal) + (same ? ' (same amount)' : '') + '</option>';
+        }).join('') + '</select>'
+      + (chosen
+        ? '<label class="pay-f" style="margin-top:8px"><span>Correct SOA number</span><input class="fi link-number" value="' + esc(link.to) + '" onchange="setLinkNumber(\'' + u.base + '\', this.value)"></label>'
+          + '<div class="link-sub" style="margin:6px 0 0">' + (link.to === chosen.soaNum ? 'The SOA number stays as it is.' : 'SOA <b>' + esc(chosen.soaNum) + '</b> will be renamed to <b>' + esc(link.to) + '</b>.') + '</div>'
+          + (near(diff, 0) ? '' : '<div class="pay-msg" style="color:var(--orange)">⚠ Slip gross is ' + money(Math.abs(diff)) + (diff < 0 ? ' less' : ' more') + ' than this SOA. Make sure it is the right one.</div>')
+        : '')
+      + '</div>';
+  }).join('');
+}
+
+function slipCard(s, si, ev) {
   function inp(label, val, onchange, type) {
     return '<label class="pay-f"><span>' + label + '</span><input class="fi" type="' + (type || 'text') + '"'
       + (type === 'number' ? ' step="0.01" inputmode="decimal"' : '') + ' value="' + esc(val) + '" onchange="' + onchange + '"></label>';
   }
   var amt = function(c){ return c ? (c / 100).toFixed(2) : ''; };
+  var tot = s.lines.reduce(function(t, l){ t.gross += l.gross; t.tax += l.wht; t.other += l.deduction; t.net += l.net; return t; },
+                           { gross:0, tax:0, other:0, net:0 });
+  var sumOk = s.amount && near(tot.net, s.amount);
+  var headBad = !s.checkNo || !/^\d{4}-\d\d-\d\d$/.test(s.checkDate) || !s.amount;
+  if (headBad && s.editHead === undefined) s.editHead = true;
+  var date = /^\d{4}-\d\d-\d\d$/.test(s.checkDate)
+    ? new Date(s.checkDate + 'T00:00:00').toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric' }) : 'no date';
 
-  var html = paySlips.map(function(s, si) {
-    var sum = s.lines.reduce(function(a,l){ return a + l.net; }, 0);
-    var sumOk = s.amount && near(sum, s.amount);
-    return '<div class="card-title" style="margin:6px 0 8px">' + esc(s.name) + (s.engine ? ' · ' + s.engine : '')
-      + (s.url ? ' · <a href="' + s.url + '" target="_blank" style="color:var(--blue)">view photo</a>' : '') + '</div>'
-      + '<div class="pay-grid3">'
-      + inp('Check No.', s.checkNo, 'setSlip(' + si + ",'checkNo',this.value)")
-      + inp('Date', s.checkDate, 'setSlip(' + si + ",'checkDate',this.value)", 'date')
-      + inp('Check Amount', amt(s.amount), 'setSlip(' + si + ",'amount',this.value)", 'number')
-      + '</div>'
-      + ev.rows.filter(function(e){ return e.si === si; }).map(function(e) {
-          var l = e.line, a = si + ',' + e.li;
-          var cls = e.problem ? 'bad' : e.skipped ? 'skip' : l.unsure ? 'warn' : 'good';
-          var msg = e.problem ? '✖ ' + esc(e.problem)
-                  : e.skipped ? '⏸ Will be skipped: this SOA already has a record (see below)'
-                  : (l.unsure ? '⚠ Check the InvoiceNo on the photo · ' : '✔ ') + 'SOA ' + esc(e.soa.soaNum);
-          var pick = e.cands.length > 1
-            ? '<select class="fi" style="margin-top:6px" onchange="setLine(' + a + ",'soaNum',this.value)\"><option value=\"\">— choose SOA —</option>"
-              + e.cands.map(function(c){ return '<option value="' + esc(c.soaNum) + '"' + (e.soa === c ? ' selected' : '') + '>' + esc(c.soaNum) + ' · ' + formatCurrency(c.grandTotal) + '</option>'; }).join('')
-              + '</select>' : '';
-          return '<div class="pay-line ' + cls + '"><div class="pay-grid3">'
-            + inp('InvoiceNo', l.invoice, 'setLine(' + a + ",'invoice',this.value)")
-            + inp('Gross', amt(l.gross), 'setLine(' + a + ",'gross',this.value)", 'number')
-            + inp('Net', amt(l.net), 'setLine(' + a + ",'net',this.value)", 'number')
-            + inp('Tax (WHT)', amt(l.wht), 'setLine(' + a + ",'wht',this.value)", 'number')
-            + inp('Other Deduction', amt(l.deduction), 'setLine(' + a + ",'deduction',this.value)", 'number')
-            + '<button class="pay-del" onclick="delLine(' + a + ')">✕ remove</button>'
-            + '</div><div class="pay-msg">' + msg + '</div>' + pick + '</div>';
-        }).join('')
-      + '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:16px">'
-      + '<button class="icon-btn" onclick="addLine(' + si + ')">+ line</button>'
-      + '<span style="font-size:11px;font-weight:700;text-align:right;color:' + (sumOk ? 'var(--green)' : 'var(--red)') + '">'
-      + (sumOk ? '✔ Total Net ' + money(sum) + ' = check'
-               : '⚠ Total Net ' + money(sum) + (s.amount ? ' ≠ check ' + money(s.amount) : ' (enter the check amount)'))
-      + '</span></div>';
+  var rows = ev.rows.filter(function(e){ return e.si === si; }).map(function(e) {
+    var l = e.line, a = si + ',' + e.li;
+    var cls = e.problem ? 'bad' : e.skipped ? 'skip' : l.unsure ? 'warn' : 'good';
+    var note = e.problem ? '✖ ' + esc(e.problem)
+             : e.skipped ? '⏸ Skipped (see result below)'
+             : (l.unsure ? '⚠ Check number · ' : '✔ ') + 'SOA ' + esc(e.newNum || e.soa.soaNum);
+    // Auto-expand lines that need fixing; once open they stay open while you type
+    if (l.open === undefined && e.problem && !e.needsLink && !e.recorded && !/^Enter the [Cc]heck/.test(e.problem)) l.open = true;
+    var pick = e.cands.length > 1
+      ? '<select class="fi" style="margin-top:6px" onchange="setLine(' + a + ",'soaNum',this.value)\"><option value=\"\">— choose SOA —</option>"
+        + e.cands.map(function(c){ return '<option value="' + esc(c.soaNum) + '"' + (e.soa === c ? ' selected' : '') + '>' + esc(c.soaNum) + ' · ' + formatCurrency(c.grandTotal) + '</option>'; }).join('')
+        + '</select>' : '';
+    return '<div class="slip-line ' + cls + '">'
+      + '<div class="slip-row" onclick="toggleLine(' + a + ')">'
+      + '<div><div class="slip-inv">' + esc(l.invoice || '???') + '</div></div>'
+      + '<div>' + plain(l.gross) + '</div>'
+      + '<div class="slip-tax">' + plain(l.wht) + (l.deduction ? '<br>+' + plain(l.deduction) : '') + '</div>'
+      + '<div class="slip-net">' + plain(l.net) + '</div>'
+      + '</div><div class="slip-note">' + note + '</div>' + pick
+      + (l.open ? '<div class="pay-grid3 slip-edit">'
+          + inp('InvoiceNo', l.invoice, 'setLine(' + a + ",'invoice',this.value)")
+          + inp('Gross', amt(l.gross), 'setLine(' + a + ",'gross',this.value)", 'number')
+          + inp('Net', amt(l.net), 'setLine(' + a + ",'net',this.value)", 'number')
+          + inp('Tax (WHT)', amt(l.wht), 'setLine(' + a + ",'wht',this.value)", 'number')
+          + inp('Other Deduction', amt(l.deduction), 'setLine(' + a + ",'deduction',this.value)", 'number')
+          + '<button class="pay-del" onclick="delLine(' + a + ')">✕ remove line</button></div>' : '')
+      + '</div>';
   }).join('');
 
-  if (ev.groups.length) {
-    html += '<div class="card-title">Result per SOA</div>' + ev.groups.map(function(g) {
-      var st = SOA_STATE[g.state], num = g.soa.soaNum;
-      var invs = g.lines.map(function(e){ return e.line.invoice; }).join(' + ');
-      var manual = g.manual
-        ? '<div class="pay-msg" style="color:var(--orange)">Existing record (Net ' + formatCurrency(g.soa.amtReceived) + ', deductions ' + formatCurrency(g.soa.deductions) + ', ' + esc(g.soa.status) + ').</div>'
-          + '<select class="fi pay-mode" data-soa="' + esc(num) + '" onchange="setManualMode(this.dataset.soa,this.value)">'
-          + [['skip','Skip (leave as is)'],['replace','Replace with slip values'],['add','Add to existing']].map(function(o){
-              return '<option value="' + o[0] + '"' + (g.mode === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('')
-          + '</select>' : '';
-      return '<div class="pay-hist"><div style="display:flex;justify-content:space-between;gap:8px"><b>SOA ' + esc(num) + '</b>'
-        + (g.mode === 'skip' ? '<span class="soa-status-badge pending">Skipped</span>'
-            : '<span class="soa-status-badge ' + st.cls + '">' + st.label + (g.state === 'paid' ? '' : ' ' + money(Math.abs(g.diff))) + '</span>') + '</div>'
-        + '<div>Invoice ' + esc(invs) + ' · SOA ' + formatCurrency(g.soa.grandTotal) + '</div>'
-        + (g.mode === 'skip' ? '' : '<div>Net ' + money(g.net) + ' + deductions ' + money(g.ded) + ' = ' + money(g.net + g.ded) + '</div>')
-        + manual + '</div>';
-    }).join('');
-  }
+  return '<div class="slip-card">'
+    + '<div class="slip-head"><div><div class="slip-title">Check ' + esc(s.checkNo || '???') + '</div>'
+    + '<div class="slip-meta">' + esc(date) + (s.engine ? ' · ' + esc(s.engine) : '') + '</div></div>'
+    + '<div style="text-align:right"><div class="slip-amount">' + money(s.amount) + '</div><div class="slip-meta">check amount</div></div></div>'
+    + '<div class="slip-links">' + (s.url ? '<a href="' + s.url + '" target="_blank">🖼 View photo</a>' : '')
+    + '<button onclick="toggleHead(' + si + ')">✎ Edit check details</button></div>'
+    + (s.editHead ? '<div class="pay-grid3">'
+        + inp('Check No.', s.checkNo, 'setSlip(' + si + ",'checkNo',this.value)")
+        + inp('Date', s.checkDate, 'setSlip(' + si + ",'checkDate',this.value)", 'date')
+        + inp('Check Amount', amt(s.amount), 'setSlip(' + si + ",'amount',this.value)", 'number') + '</div>' : '')
+    + '<div class="slip-row slip-th"><div>Invoice</div><div>Gross</div><div>Tax</div><div>Net</div></div>'
+    + rows
+    + '<div class="slip-row slip-total"><div>Total</div><div>' + plain(tot.gross) + '</div><div>' + plain(tot.tax + tot.other) + '</div><div>' + plain(tot.net) + '</div></div>'
+    + '<div class="slip-check ' + (sumOk ? 'ok' : 'bad') + '">'
+    + (sumOk ? '✔ Total Net matches the check amount'
+             : s.amount ? '⚠ Total Net differs from the check by ' + money(Math.abs(tot.net - s.amount)) : '⚠ Enter the check amount')
+    + '</div><div class="slip-links" style="justify-content:space-between"><span class="slip-meta">Tap a line to edit it</span><button onclick="addLine(' + si + ')">+ Add line</button></div></div>';
+}
 
+function resultCards(ev) {
+  if (!ev.groups.length) return '';
+  return '<div class="card-title" style="margin-top:6px">Result per SOA</div>' + ev.groups.map(function(g) {
+    var st = SOA_STATE[g.state], num = g.soa.soaNum;
+    var parts = g.lines.map(function(e){ return esc(e.line.invoice) + ' (' + plain(e.line.gross) + ')'; }).join(' + ');
+    function kv(k, v) { return '<div class="kv"><span>' + k + '</span><b>' + v + '</b></div>'; }
+    var manual = g.manual
+      ? '<div class="pay-msg" style="color:var(--orange)">Existing record: Net ' + formatCurrency(g.soa.amtReceived) + ', deductions ' + formatCurrency(g.soa.deductions) + ' (' + esc(g.soa.status) + ')</div>'
+        + '<select class="fi pay-mode" data-soa="' + esc(num) + '" onchange="setManualMode(this.dataset.soa,this.value)">'
+        + [['skip','Skip (leave as is)'],['replace','Replace with slip values'],['add','Add to existing']].map(function(o){
+            return '<option value="' + o[0] + '"' + (g.mode === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('')
+        + '</select>' : '';
+    return '<div class="pay-hist"><div class="kv"><b>SOA ' + esc(g.newNum || num) + '</b>'
+      + (g.mode === 'skip' ? '<span class="soa-status-badge pending">Skipped</span>'
+          : '<span class="soa-status-badge ' + st.cls + '">' + st.label + (g.state === 'paid' ? '' : ' ' + money(Math.abs(g.diff))) + '</span>') + '</div>'
+      + (g.newNum ? '<div class="pay-msg" style="color:var(--blue)">✎ Renamed from ' + esc(num) + '</div>' : '')
+      + '<div class="slip-meta">Invoices: ' + parts + '</div>'
+      + kv('SOA amount', formatCurrency(g.soa.grandTotal))
+      + (g.mode === 'skip' ? '' : kv('Net received', money(g.net)) + kv('Tax and deductions', money(g.ded)) + kv('Total covered', money(g.net + g.ded)))
+      + manual + '</div>';
+  }).join('');
+}
+
+function renderPayReview() {
+  var ev = evaluatePay(paySlips, allSOAs, soaPayments);
+  var body = document.getElementById('pay-body');
+  var scroller = body.parentNode, top = scroller.scrollTop;
   var blocked = ev.rows.filter(function(e){ return e.problem; }).length;
-  html += '<div style="font-size:11px;color:var(--text2);margin:10px 0">' + ev.save.length + ' line(s) will be saved'
+  var skipped = ev.rows.filter(function(e){ return e.skipped; }).length;
+  var net = ev.save.reduce(function(a,e){ return a + e.line.net; }, 0);
+
+  body.innerHTML =
+      '<div class="pay-summary"><span class="pill good">✔ ' + ev.save.length + ' ready</span>'
+    + (blocked ? '<span class="pill bad">✖ ' + blocked + ' need attention</span>' : '')
+    + (skipped ? '<span class="pill">⏸ ' + skipped + ' skipped</span>' : '')
+    + '<span class="pill">Net ' + money(net) + '</span></div>'
+    + linkCards(ev)
+    + paySlips.map(function(s, si){ return slipCard(s, si, ev); }).join('')
+    + resultCards(ev)
+    + '<div style="font-size:11px;color:var(--text2);margin:10px 0">' + ev.save.length + ' line(s) will be saved'
     + (blocked ? ' · <b style="color:var(--red)">' + blocked + ' with problems (excluded)</b>' : '') + '</div>'
     + '<div class="btn-row"><button class="btn btn-ghost" onclick="closePayReview()">Cancel</button>'
     + '<button class="btn btn-green" id="pay-save" onclick="confirmPayments()"' + (ev.save.length ? '' : ' disabled style="opacity:.45"') + '>Save Payment</button></div>';
-  body.innerHTML = html;
   scroller.scrollTop = top;
 }
 
@@ -2270,8 +2425,10 @@ function confirmPayments() {
   var blocked = ev.rows.filter(function(e){ return e.problem; }).length;
   var mismatch = paySlips.filter(function(s){ return !near(s.lines.reduce(function(a,l){ return a + l.net; }, 0), s.amount); });
   var total = ev.save.reduce(function(a,e){ return a + e.line.net; }, 0);
+  var renames = ev.groups.filter(function(g){ return g.newNum && g.mode !== 'skip'; });
   document.getElementById('confirm-title').textContent = 'Save payment?';
   document.getElementById('confirm-msg').innerHTML = ev.save.length + ' line(s) · Net ' + money(total)
+    + renames.map(function(g){ return '<br><b style="color:var(--blue)">Rename SOA ' + esc(g.soa.soaNum) + ' → ' + esc(g.newNum) + '</b>'; }).join('')
     + (blocked ? '<br><b style="color:var(--red)">' + blocked + ' line(s) will NOT be included.</b>' : '')
     + (mismatch.length ? '<br><b style="color:var(--red)">' + mismatch.length + ' slip(s) do not match the check amount.</b>' : '')
     + '<br>Make sure the InvoiceNos match the photo.';
@@ -2298,20 +2455,23 @@ function savePayments() {
   if (paySaving) return;
   paySaving = true;
   showSaving('Saving payment...');
-  var shown = evaluatePay(paySlips, allSOAs, soaPayments).save.map(function(e){ return e.key; }).join();
+  var signature = function(ev){ return ev.save.map(function(e){ return e.key + '>' + e.soa.soaNum + '>' + e.newNum; }).join(); };
+  var shown = signature(evaluatePay(paySlips, allSOAs, soaPayments));
   var stale = false, count = 0;
 
   // Re-read before writing (another device may have updated the sheet)
-  fetchSoaAndPayments().then(function(d) {
+  Promise.all([ fetchSoaAndPayments(), apiGet(TAB_BILLING_STMT + '!D2:D') ]).then(function(res) {
+    var d = res[0], billing = res[1];
+    if (billing.error && billing.error.code !== 400) throw new Error(billing.error.message || 'Cannot read Billing Statement');
     var ev = evaluatePay(paySlips, d.soas, d.pays);
     allSOAs = d.soas; soaPayments = d.pays;
-    if (ev.save.map(function(e){ return e.key; }).join() !== shown) { stale = true; return; }
+    if (signature(ev) !== shown) { stale = true; return; }
 
     var data = [], now = fmtDate(new Date()), rowNo = d.payRowCount + 2;
     if (!d.payRowCount) data.push({ range:"'" + TAB_PAY + "'!A1:M1", values:[PAY_HEADER] });
     var ledgerRows = ev.save.map(function(e) {
       var l = e.line, s = e.slip;
-      return [e.key, s.checkNo, s.checkDate, s.reference || '', l.invoice, e.soa.soaNum, l.gross/100, l.vatable/100,
+      return [e.key, s.checkNo, s.checkDate, s.reference || '', l.invoice, e.newNum || e.soa.soaNum, l.gross/100, l.vatable/100,
               l.inputTax/100, l.deduction/100, l.wht/100, l.net/100, now];
     });
     data.push({ range:"'" + TAB_PAY + "'!A" + rowNo + ':M' + (rowNo + ledgerRows.length - 1), values:ledgerRows });
@@ -2327,6 +2487,16 @@ function savePayments() {
       });
       data.push({ range:"'" + TAB_SOA + "'!H" + r.rowIndex + ':L' + r.rowIndex,
                   values:[[g.net/100, date, statusFor(g.state), g.ded/100, checks.join(', ')]] });
+      if (g.newNum) {
+        // Correct the SOA number everywhere it is stored, and keep a trace in Notes
+        data.push({ range:"'" + TAB_SOA + "'!A" + r.rowIndex, values:[[g.newNum]] });
+        data.push({ range:"'" + TAB_SOA + "'!M" + r.rowIndex,
+                    values:[[(r.notes ? r.notes + '; ' : '') + 'Renamed from ' + r.soaNum + ' on ' + now]] });
+        (billing.values || []).forEach(function(row, i) {
+          if (String(row[0] || '').trim() === r.soaNum)
+            data.push({ range:"'" + TAB_BILLING_STMT + "'!D" + (i + 2), values:[[g.newNum]] });
+        });
+      }
     });
     count = ledgerRows.length;
 
