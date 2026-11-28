@@ -339,7 +339,7 @@ body.dark .deduction-item{border-bottom-color:rgba(255,255,255,0.04)}
       <!-- DEBUG PANEL -->
       <div id="debug-panel" style="display:none;margin-bottom:14px"></div>
 
-      <!-- REVIEW: iisang listahan — problema muna, OK naka-collapse -->
+      <!-- REVIEW: single list — problems first, OK rows collapsed -->
       <div id="match-results-section" style="display:none">
         <div id="review-files"></div>
         <div class="stat-grid" id="match-stats"></div>
@@ -350,7 +350,7 @@ body.dark .deduction-item{border-bottom-color:rgba(255,255,255,0.04)}
 
         <!-- COMMIT BUTTON (ADMIN ONLY) -->
         <div id="commit-section" style="display:none">
-          <button class="btn btn-green" onclick="commitToSheets()" id="commit-btn">✅ I-save sa Google Sheets</button>
+          <button class="btn btn-green" onclick="commitToSheets()" id="commit-btn">✅ Save to Google Sheets</button>
           <div id="commit-note" style="font-size:11px;color:var(--text3);text-align:center;margin-top:8px"></div>
         </div>
       </div>
@@ -410,10 +410,10 @@ body.dark .deduction-item{border-bottom-color:rgba(255,255,255,0.04)}
     <!-- ══════════════════════════════ TAB 3: SOA MONITOR ══════════════════════════════ -->
     <div id="tab-soa" style="display:none">
 
-      <!-- UPLOAD NG BAYAD -->
+      <!-- PAYMENT UPLOAD -->
       <input type="file" id="pay-file" accept="image/*" multiple style="display:none" onchange="readPaymentImages(this.files)">
-      <button class="btn btn-green" onclick="document.getElementById('pay-file').click()">📷 Upload bayad (picture)</button>
-      <div style="text-align:center;margin:6px 0 14px"><button class="rv-undo" onclick="manualSlip()">o i-type nang mano-mano</button> &nbsp;·&nbsp; <button class="rv-undo" id="ocr-mode" onclick="setVisionKey()">OCR</button></div>
+      <button class="btn btn-green" onclick="document.getElementById('pay-file').click()">📷 Upload Payment (Photo)</button>
+      <div style="text-align:center;margin:6px 0 14px"><button class="rv-undo" onclick="manualSlip()">or enter manually</button> &nbsp;·&nbsp; <button class="rv-undo" id="ocr-mode" onclick="setVisionKey()">OCR</button></div>
 
       <!-- SUMMARY STATS -->
       <div class="stat-grid" id="soa-summary-stats"></div>
@@ -421,7 +421,7 @@ body.dark .deduction-item{border-bottom-color:rgba(255,255,255,0.04)}
       <!-- FILTERS -->
       <div class="chip-row" id="soa-chips"></div>
       <div style="display:flex;gap:8px;margin-bottom:12px">
-        <input class="fi" id="soa-search" placeholder="Hanapin ang SOA #" oninput="renderSOAList()">
+        <input class="fi" id="soa-search" placeholder="Search SOA #" oninput="renderSOAList()">
         <button class="icon-btn" onclick="loadSOAData()">↻</button>
       </div>
 
@@ -466,8 +466,8 @@ body.dark .deduction-item{border-bottom-color:rgba(255,255,255,0.04)}
 <div class="sheet-overlay" id="pay-sheet">
   <div class="sheet">
     <div class="sheet-handle"></div>
-    <div class="sheet-title">Review ng bayad</div>
-    <div class="sheet-sub">Ikumpara sa picture bago i-save.</div>
+    <div class="sheet-title">Payment Review</div>
+    <div class="sheet-sub">Compare with the photo before saving.</div>
     <div id="pay-body"></div>
   </div>
 </div>
@@ -549,10 +549,10 @@ function switchTab(tab) {
 }
 
 // ═══ LOAD TRIPS FROM SHEETS ═══════════════════════════
-// Nagbabalik ng Promise para makapaghintay ang Process Files sa sariwang Trips.
+// Returns a Promise so Process Files can wait for fresh Trips data.
 function loadTrips() {
   return apiGet(TAB_TRIPS+'!A2:I').then(function(res) {
-    if (res.error) throw new Error((res.error && res.error.message) || 'Hindi mabasa ang Trips sheet');
+    if (res.error) throw new Error((res.error && res.error.message) || 'Cannot read the Trips sheet');
     var rows = res.values || [];
     allTrips = [];
     rows.forEach(function(r, i) {
@@ -571,7 +571,7 @@ function loadTrips() {
       });
     });
 
-    // Build truck dropdown for calendar filter (nililinis muna para hindi dumoble)
+    // Build truck dropdown for calendar filter (cleared first to avoid duplicates)
     var trucks = [];
     allTrips.forEach(function(t) { if (t.truck && trucks.indexOf(t.truck) === -1) trucks.push(t.truck); });
     trucks.sort();
@@ -590,15 +590,15 @@ function loadTrips() {
   });
 }
 
-// Ano na ang nasa Billing Statement at SOA Masters (para hindi madoble ang bill)
+// What is already in Billing Statement and SOA Masters (prevents double billing)
 function loadBillingContext() {
   return Promise.all([
     apiGet(TAB_BILLING_STMT+'!A2:G'),
     apiGet(TAB_SOA+'!A2:A')
   ]).then(function(res) {
-    // 400 = wala pang ganoong sheet → bakante lang. Ibang error = huwag ituloy.
+    // 400 = sheet does not exist yet → treat as empty. Any other error = stop.
     res.forEach(function(x) {
-      if (x && x.error && x.error.code !== 400) throw new Error(x.error.message || 'Hindi mabasa ang Billing Statement / SOA Masters');
+      if (x && x.error && x.error.code !== 400) throw new Error(x.error.message || 'Cannot read Billing Statement / SOA Masters');
     });
     var billedNums = {}, existingSoaNums = {};
     (res[0].values || []).forEach(function(r) { var n = String(r[2] == null ? '' : r[2]).trim(); if (n) billedNums[n] = true; });
@@ -655,7 +655,7 @@ function removeFile(i) { queuedFiles.splice(i, 1); renderFileQueue(); }
 function clearFiles()   { queuedFiles = []; parsedFiles = []; matchResults = []; decisions = {}; parseErrors = []; renderFileQueue(); document.getElementById('match-results-section').style.display='none'; }
 
 // ═══ PROCESS FILES ════════════════════════════════════
-var decisions  = {};     // key -> { num, link, numChoice } — mga desisyon mo sa Review
+var decisions  = {};     // key -> { num, link, numChoice } — your decisions on the Review screen
 var billCtx    = { billedNums:{}, existingSoaNums:{} };
 var parseErrors = [];
 
@@ -663,7 +663,7 @@ function readFileAsBuffer(file) {
   return new Promise(function(resolve) {
     var fr = new FileReader();
     fr.onload  = function(e) { resolve({ file:file, buf:e.target.result }); };
-    fr.onerror = function()  { resolve({ file:file, error:'Hindi mabasa ang file' }); };
+    fr.onerror = function()  { resolve({ file:file, error:'Cannot read the file' }); };
     fr.readAsArrayBuffer(file);
   });
 }
@@ -671,11 +671,11 @@ function readFileAsBuffer(file) {
 function processFiles() {
   if (!queuedFiles.length) { showToast('⚠️ No files queued'); return; }
   decisions = {}; parsedFiles = []; matchResults = []; parseErrors = [];
-  showSaving('Binabasa ang SOA at ang Trips...');
+  showSaving('Reading SOA and Trips...');
 
   Promise.all([
     Promise.all(queuedFiles.map(readFileAsBuffer)),
-    loadTrips(),            // sariwang Trips bago mag-match
+    loadTrips(),            // fresh Trips before matching
     loadBillingContext()
   ]).then(function(out) {
     out[0].forEach(function(x) {
@@ -686,13 +686,13 @@ function processFiles() {
     billCtx = out[2];
     hideSaving();
 
-    if (!parsedFiles.length) { renderReview(); showToast('❌ Walang nabasang file'); return; }
-    if (!allTrips.length)    showToast('⚠️ Walang laman ang Trips sheet');
+    if (!parsedFiles.length) { renderReview(); showToast('❌ No file could be read'); return; }
+    if (!allTrips.length)    showToast('⚠️ The Trips sheet is empty');
 
     matchResults = runMatching(parsedFiles, allTrips, matchCtx());
     renderReview();
     var attn = matchResults.filter(function(r){ return ATTN_STATUS[r.status]; }).length;
-    showToast(attn ? '⚠️ ' + attn + ' ang kailangang ayusin' : '✅ Handa na lahat');
+    showToast(attn ? '⚠️ ' + attn + ' item(s) need fixing' : '✅ All ready');
   }).catch(function(err) {
     hideSaving();
     console.error(err);
@@ -700,19 +700,19 @@ function processFiles() {
   });
 }
 // ═══ PARSE SOA EXCEL ══════════════════════════════════
-// Hindi na nawawala ang mga row nang tahimik: lahat ng nilaktawan ay nasa `skipped`
-// (may row # at dahilan), at ang maling-format na shipment # ay itinatago bilang
-// "invalid" para makita mo — hindi na basta itinatapon.
+// Rows are never dropped silently: every skipped row is listed in `skipped`
+// (with row # and reason), and a badly formatted shipment # is kept as
+// "invalid" so you can see it instead of it being discarded.
 function parseSOAExcel(arrayBuffer, fileName) {
   // raw:true keeps numbers as numbers and dates as Excel serial numbers
   var wb = XLSX.read(arrayBuffer, { type:'array', raw:true });
 
-  // Unang sheet (SOA BILLING FORMAT-Routing)
+  // First sheet (SOA BILLING FORMAT-Routing)
   var wsName = wb.SheetNames[0];
   var ws = wb.Sheets[wsName];
-  if (!ws) throw new Error('Walang sheet sa file');
+  if (!ws) throw new Error('The file has no sheet');
   var rng = XLSX.utils.decode_range(ws['!ref'] || 'A1');
-  var rowOff = rng.s.r;   // sheet_to_json(header:1) ay nagsisimula sa unang row ng !ref
+  var rowOff = rng.s.r;   // sheet_to_json(header:1) starts at the first row of !ref
 
   // SOA Number from M7 — try cell value directly
   var soaCell = ws['M7'];
@@ -730,7 +730,7 @@ function parseSOAExcel(arrayBuffer, fileName) {
 
   var jsonData = XLSX.utils.sheet_to_json(ws, { header:1, raw:true, defval:null });
 
-  // ── STEP 1: hanapin ang header row at ang mga column ──
+  // ── STEP 1: find the header row and columns ──
   var colDate=-1, colPlate=-1, colShipNum=-1, colShipCost=-1, colDest=-1, colType=-1, colKgs=-1, colRate=-1, colToll=-1, colDemurrage=-1;
   var headerRowIdx = -1;
   for (var h = 0; h <= Math.min(25, jsonData.length-1); h++) {
@@ -760,13 +760,13 @@ function parseSOAExcel(arrayBuffer, fileName) {
       break;
     }
   }
-  if (headerRowIdx < 0) throw new Error('Hindi makita ang header na "SHIPMENT NO." sa unang sheet');
-  if (colDate < 0 || colPlate < 0) throw new Error('Kulang ang header: kailangan ang DATE at PLATE NO.');
+  if (headerRowIdx < 0) throw new Error('Header "SHIPMENT NO." not found in the first sheet');
+  if (colDate < 0 || colPlate < 0) throw new Error('Incomplete header: DATE and PLATE NO. are required');
 
   function cell(row, idx) { return idx >= 0 && row ? row[idx] : null; }
   function txt(row, idx)  { var v = cell(row, idx); return v == null ? '' : String(v).trim(); }
 
-  // ── STEP 2: saan nagtatapos ang data? (sa "TOTAL TRIPS" na row) ──
+  // ── STEP 2: where does the data end? (at the "TOTAL TRIPS" row) ──
   var footerIdx = jsonData.length;
   for (var f = headerRowIdx + 1; f < jsonData.length; f++) {
     var frow = jsonData[f]; if (!frow) continue;
@@ -787,14 +787,14 @@ function parseSOAExcel(arrayBuffer, fileName) {
     var plateRaw = txt(row, colPlate);
     var shipRaw  = cell(row, colShipNum);
     var shipNum  = shipRaw == null ? '' : String(shipRaw).trim().replace(/\.0+$/, '').replace(/\s+/g, '');
-    if (!rawDate && !plateRaw && !shipNum) continue;          // talagang blangkong row
-    var xlRow = i + rowOff + 1;                                // row # na makikita mo sa Excel
+    if (!rawDate && !plateRaw && !shipNum) continue;          // truly blank row
+    var xlRow = i + rowOff + 1;                                // row # as shown in Excel
 
     var parsedDate = excelSerialToDate(rawDate);
-    if (!parsedDate)  { skipped.push({ xlRow:xlRow, reason:'Walang valid na petsa', plate:plateRaw, ship:shipNum }); continue; }
+    if (!parsedDate)  { skipped.push({ xlRow:xlRow, reason:'No valid date', plate:plateRaw, ship:shipNum }); continue; }
     var truckCode = extractTruckCode(plateRaw);
-    if (!plateRaw || !truckCode) { skipped.push({ xlRow:xlRow, reason:'Walang plate no.', plate:plateRaw, ship:shipNum }); continue; }
-    if (!shipNum)     { skipped.push({ xlRow:xlRow, reason:'Walang shipment #', plate:plateRaw, ship:'' }); continue; }
+    if (!plateRaw || !truckCode) { skipped.push({ xlRow:xlRow, reason:'No plate no.', plate:plateRaw, ship:shipNum }); continue; }
+    if (!shipNum)     { skipped.push({ xlRow:xlRow, reason:'No shipment #', plate:plateRaw, ship:'' }); continue; }
 
     var rate = parseFloat(cell(row, colRate)) || 0;
     var toll = parseFloat(cell(row, colToll)) || 0;
@@ -806,7 +806,7 @@ function parseSOAExcel(arrayBuffer, fileName) {
       date:        parsedDate,
       plate:       plateRaw,
       truck:       truckCode,
-      shipNum:     shipNum,            // ayon sa SOA — maaaring mali (tingnan ang isValidShipNum)
+      shipNum:     shipNum,            // as written in the SOA — may be wrong (see isValidShipNum)
       shipCostNum: txt(row, colShipCost),
       dest:        txt(row, colDest),
       type:        txt(row, colType),
@@ -817,7 +817,7 @@ function parseSOAExcel(arrayBuffer, fileName) {
     });
   }
 
-  // ── STEP 4: totals (hanapin ang keyword, kunin ang unang numero sa kanan) ──
+  // ── STEP 4: totals (find the keyword, take the first number to its right) ──
   var grandTotal = 0, vatAmt = 0, totalTripsCount = 0;
   function numRight(sr, ci, intOnly) {
     for (var ni = ci + 1; ni < sr.length; ni++) {
@@ -874,15 +874,15 @@ function extractTruckCode(plate) {
 }
 
 // ═══ SHIPMENT # RULES ═════════════════════════════════
-// Pamantayan ngayon: 7 digits. Palitan lang ang SHIP_DIGITS kung magbago ulit.
-// Hindi ito pinipilit ng "prefix" (hal. 100…) — haba at puro digit lang.
+// Current standard: 7 digits. Change SHIP_DIGITS if it changes again.
+// No required prefix (e.g. 100…) — only the length and digits-only are checked.
 var SHIP_DIGITS = 7;
 function isValidShipNum(s) { return new RegExp('^\\d{' + SHIP_DIGITS + '}$').test(String(s == null ? '' : s)); }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
 function dayDiff(a, b) { return Math.round((new Date(a+'T00:00:00') - new Date(b+'T00:00:00')) / 86400000); }
 function tripPeso(v) { var n = parseFloat(String(v == null ? '' : v).replace(/[₱,\s]/g, '')); return isNaN(n) ? 0 : n; }
 
-// Edit distance na may adjacent transposition (4018041 ↔ 4018014 = 1)
+// Edit distance with adjacent transposition (4018041 ↔ 4018014 = 1)
 function osaDistance(a, b) {
   var m = a.length, n = b.length, d = [], i, j;
   for (i = 0; i <= m; i++) d[i] = [i];
@@ -899,23 +899,23 @@ function osaDistance(a, b) {
 
 // ═══ MATCHING ENGINE ══════════════════════════════════
 //
-// Mga prinsipyo:
-//  • Ang SOA ay HINDI laging tama (kayo mismo ang naghahanda nito). Kaya ang SOA # na hindi
-//    {SHIP_DIGITS}-digit ay "invalid" at HINDI kailanman isinusulat sa Trips hangga't hindi naitatama.
-//  • One-to-one: ang isang trip ay maaaring angkinin ng ISANG SOA row lang.
-//  • Ang "typo" ay 1-digit na diperensya lang, at hindi puwedeng ang number ng trip ay lehitimong
-//    number ng ibang row sa parehong SOA (magkakalapit ang mga number, kaya dati ay napagkakamalan).
-//  • Hindi ginagalaw ang mga trip na Billed = Yes (maliban kung exact # → "naka-bill na").
+// Principles:
+//  • The SOA is NOT always right (it is prepared in-house). So an SOA # that is not
+//    {SHIP_DIGITS} digits is "invalid" and is NEVER written to Trips until corrected.
+//  • One-to-one: a trip can be claimed by only ONE SOA row.
+//  • A "typo" is a 1-digit difference only, and the trip's number must not be the legitimate
+//    number of another row in the same SOA (numbers are close together and were being mixed up).
+//  • Trips with Billed = Yes are not touched (an exact # match is reported as "already billed").
 //
-// Mga phase (bawat phase ay sa lahat ng row bago ang susunod):
-//   0  format / doble sa loob ng SOA
-//   1  nasa Billing Statement na → "billed"
-//   2  manual link na pinili mo
-//   3  exact ship# + parehong truck
-//   4  ship date + parehong truck, blangko ang ship# ng trip
-//   5  delivery-date window (SOA date = delivery + 0…2 araw), blangko ang ship# ng trip
-//   6  typo (1 digit) sa loob ng window
-//   7  ang matitira → unmatched, na may listahan ng posibleng trip
+// Phases (each phase runs over all rows before the next):
+//   0  format / duplicate within the SOA
+//   1  already in Billing Statement → "billed"
+//   2  manual link you selected
+//   3  exact ship# + same truck
+//   4  ship date + same truck, trip ship# blank
+//   5  delivery-date window (SOA date = delivery + 0…2 days), trip ship# blank
+//   6  typo (1 digit) within the window
+//   7  the rest → unmatched, with a list of possible trips
 //
 // Status: matched | typo | unmatched | invalid | conflict | billed
 var ATTN_STATUS = { typo:1, invalid:1, conflict:1, unmatched:1 };
@@ -966,25 +966,25 @@ function runMatching(files, trips, ctx) {
     return best;
   }
 
-  // ── Phase 0: format at doble ──
+  // ── Phase 0: format and duplicates ──
   ordered.forEach(function(r) {
     if (!isValidShipNum(r.num)) {
       r.status = 'invalid';
       r.invalidReason = /^\d+$/.test(r.num)
-        ? 'Hindi ' + SHIP_DIGITS + '-digit ang number (' + r.num.length + ' digits). Karaniwang ' + SHIP_DIGITS + ' digits ngayon — mali ito sa SOA.'
-        : 'May titik o simbolo ang number — dapat ' + SHIP_DIGITS + ' digits lang.';
+        ? 'Number is not ' + SHIP_DIGITS + ' digits (it has ' + r.num.length + '). The standard is now ' + SHIP_DIGITS + ' digits — the SOA is wrong.'
+        : 'Number contains letters or symbols — it must be ' + SHIP_DIGITS + ' digits only.';
       return;
     }
-    if (seen[r.num]) { r.status = 'invalid'; r.invalidReason = 'Doble ang number — nasa row ' + seen[r.num] + ' na rin ng SOA.'; return; }
+    if (seen[r.num]) { r.status = 'invalid'; r.invalidReason = 'Duplicate number — also on SOA row ' + seen[r.num] + '.'; return; }
     seen[r.num] = r.soaRow.xlRow; soaNums[r.num] = true;
   });
 
-  // ── Phase 1: nasa Billing Statement na ──
+  // ── Phase 1: already in Billing Statement ──
   ordered.forEach(function(r) {
     if (!pending(r) || !billedNums[r.num]) return;
-    r.status = 'billed'; r.matchMethod = 'Nasa Billing Statement na';
+    r.status = 'billed'; r.matchMethod = 'Already in Billing Statement';
     var tt = (byNum[r.num] || []).filter(function(t){ return free(t) && extractTruckCode(t.truck) === r.soaRow.truck; })[0];
-    if (tt) claim(r, tt, 'Nasa Billing Statement na');
+    if (tt) claim(r, tt, 'Already in Billing Statement');
   });
 
   // ── Phase 2: manual link ──
@@ -994,7 +994,7 @@ function runMatching(files, trips, ctx) {
     if (!t) return;
     claim(r, t, 'Manual link'); r.status = 'matched'; r.finalNum = r.num;
     var old = (t.shipmentNumber || '').trim();
-    if (old && old !== r.num) r.flags.push({ lvl:'warn', t:'Papalitan ang # sa Trips: ' + old + ' → ' + r.num });
+    if (old && old !== r.num) r.flags.push({ lvl:'warn', t:'Trips # will be replaced: ' + old + ' → ' + r.num });
   });
 
   // ── Phase 3: exact ship# ──
@@ -1008,16 +1008,16 @@ function runMatching(files, trips, ctx) {
       if (t.billed === 'Yes') { r.status = 'billed'; return; }
       r.status = 'matched'; r.finalNum = r.num;
       var dd = dayDiff(r.soaRow.date, t.deliveryDate || r.soaRow.date);
-      if (Math.abs(dd) > 7) r.flags.push({ lvl:'warn', t:'Malayo ang petsa: SOA ' + r.soaRow.date + ' · delivery ' + t.deliveryDate + ' (' + (dd > 0 ? '+' : '') + dd + ' araw)' });
+      if (Math.abs(dd) > 7) r.flags.push({ lvl:'warn', t:'Dates far apart: SOA ' + r.soaRow.date + ' · delivery ' + t.deliveryDate + ' (' + (dd > 0 ? '+' : '') + dd + ' days)' });
       return;
     }
     if (list.length) {
       r.status = 'conflict'; r.matchedTrip = list[0];
-      r.diagnosis = 'Nasa Trips ang # na ito pero sa ibang truck: ' + list[0].truck + ' (' + list[0].deliveryDate + ').';
+      r.diagnosis = 'This # is in Trips but under another truck: ' + list[0].truck + ' (' + list[0].deliveryDate + ').';
     }
   });
 
-  // ── Phase 4: ship date + blangkong ship# ──
+  // ── Phase 4: ship date + blank ship# ──
   var sdCount = {};
   ordered.forEach(function(r) {
     if (!pending(r)) return;
@@ -1035,12 +1035,12 @@ function runMatching(files, trips, ctx) {
     });
     if (!cands.length) return;
     var t = pickBest(cands, r);
-    claim(r, t, 'ShipDate (ship# blangko)'); r.status = 'matched'; r.finalNum = r.num;
+    claim(r, t, 'ShipDate (blank ship#)'); r.status = 'matched'; r.finalNum = r.num;
     if (sdCount[r.soaRow.date + '|' + r.soaRow.truck] > 1)
-      r.flags.push({ lvl:'warn', t:'Maraming blangkong trip ng truck na ito sa araw na ito — tiyaking tama ang napares (' + (t.route || 'walang route') + ').' });
+      r.flags.push({ lvl:'warn', t:'Several blank trips for this truck on this date — check that the match is right (' + (t.route || 'no route') + ').' });
   });
 
-  // ── Phase 5: delivery-date window + blangkong ship# ──
+  // ── Phase 5: delivery-date window + blank ship# ──
   ordered.forEach(function(r) {
     if (!pending(r)) return;
     var cands = (byTruck[r.soaRow.truck] || []).filter(function(t){
@@ -1050,10 +1050,10 @@ function runMatching(files, trips, ctx) {
     });
     if (!cands.length) return;
     var t = pickBest(cands, r);
-    claim(r, t, 'Delivery window (ship# blangko)'); r.status = 'matched'; r.finalNum = r.num;
+    claim(r, t, 'Delivery window (blank ship#)'); r.status = 'matched'; r.finalNum = r.num;
   });
 
-  // ── Phase 6: typo — 1 digit lang, at hindi lehitimong # ng ibang SOA row ──
+  // ── Phase 6: typo — 1 digit only, and not the legitimate # of another SOA row ──
   ordered.forEach(function(r) {
     if (!pending(r)) return;
     var cands = [];
@@ -1074,14 +1074,14 @@ function runMatching(files, trips, ctx) {
     r.status = 'typo'; r.typoFlag = { soaNum:r.num, tripsNum:tn };
     if (r.dec.numChoice === 'soa') {
       r.status = 'matched'; r.finalNum = r.num;
-      r.flags.push({ lvl:'info', t:'Itatama ang # sa Trips: ' + tn + ' → ' + r.num });
+      r.flags.push({ lvl:'info', t:'Trips # will be corrected: ' + tn + ' → ' + r.num });
     } else if (r.dec.numChoice === 'trips') {
       r.status = 'matched'; r.finalNum = tn;
-      r.flags.push({ lvl:'warn', t:'Iba ang # sa SOA (' + r.num + ') — itama rin sa source Excel.' });
+      r.flags.push({ lvl:'warn', t:'SOA # is different (' + r.num + ') — correct it in the source Excel too.' });
     }
   });
 
-  // ── Phase 7: posibleng trip + paliwanag para sa matitira ──
+  // ── Phase 7: possible trips + explanation for the rest ──
   results.forEach(function(r) {
     if (r.status !== 'unmatched' && r.status !== 'conflict' && r.status !== 'invalid') return;
     var list = (byTruck[r.soaRow.truck] || []).filter(function(t){ return free(t) && t.billed !== 'Yes'; }).map(function(t) {
@@ -1091,16 +1091,16 @@ function runMatching(files, trips, ctx) {
     }).filter(function(x){ return x.d <= 7; }).sort(function(a, b){ return a.d - b.d; }).slice(0, 6);
     r.candidates = list.map(function(x){ return x.t; });
     if (r.status === 'unmatched') {
-      if (r.candidates.length) r.diagnosis = 'Walang tugmang trip. May ' + r.candidates.length + ' posibleng trip ng ' + r.soaRow.truck + ' malapit sa ' + r.soaRow.date + ' — pumili sa ibaba.';
+      if (r.candidates.length) r.diagnosis = 'No matching trip. ' + r.candidates.length + ' possible trip(s) for ' + r.soaRow.truck + ' near ' + r.soaRow.date + ' — choose below.';
       else {
         var all = (byTruck[r.soaRow.truck] || []).length;
-        r.diagnosis = all ? 'Walang ' + r.soaRow.truck + ' trip na malapit sa ' + r.soaRow.date + ' (' + all + ' trip ang meron sa kabuuan). Idagdag muna ang trip sa Trips page.'
-                          : 'Hindi makita ang truck ' + r.soaRow.truck + ' sa Trips sheet.';
+        r.diagnosis = all ? 'No ' + r.soaRow.truck + ' trip near ' + r.soaRow.date + ' (' + all + ' trip(s) in total). Add the trip on the Trips page first.'
+                          : 'Truck ' + r.soaRow.truck + ' not found in the Trips sheet.';
       }
     }
   });
 
-  // ── Dagdag na babala sa mga napares ──
+  // ── Extra warnings for matched rows ──
   results.forEach(function(r) {
     if (!r.matchedTrip || (r.status !== 'matched' && r.status !== 'typo')) return;
     var tr = tripPeso(r.matchedTrip.rate);
@@ -1113,7 +1113,7 @@ function runMatching(files, trips, ctx) {
     var arr = byT[k].sort(function(a, b){ return a.soaRow.date.localeCompare(b.soaRow.date) || a.soaRow.xlRow - b.soaRow.xlRow; });
     for (var i = 1; i < arr.length; i++) {
       if (parseInt(arr[i].num, 10) < parseInt(arr[i-1].num, 10))
-        arr[i].flags.push({ lvl:'warn', t:'Bumaba ang # kumpara sa nakaraang row (' + arr[i-1].num + ') — posibleng mali.' });
+        arr[i].flags.push({ lvl:'warn', t:'# is lower than the previous row (' + arr[i-1].num + ') — possibly wrong.' });
     }
   });
 
@@ -1121,16 +1121,16 @@ function runMatching(files, trips, ctx) {
 }
 
 // ═══ DISPLAY HELPERS ══════════════════════════════════
-// Laging buo ang number: malabo ang unang 3, bold ang huling 4. I-tap para kopyahin.
+// Always show the full number: first 3 faded, last 4 bold. Tap to copy.
 function fmtShip(n) {
   n = String(n == null ? '' : n);
   if (isValidShipNum(n)) {
     var cut = n.length - 4;
     return '<span class="sn" data-n="' + esc(n) + '"><span class="sn-d">' + esc(n.slice(0, cut)) + '</span>' + esc(n.slice(cut)) + '</span>';
   }
-  return '<span class="sn bad" data-n="' + esc(n) + '">' + esc(n || '(blangko)') + '</span>';
+  return '<span class="sn bad" data-n="' + esc(n) + '">' + esc(n || '(blank)') + '</span>';
 }
-// Itinatampok ang mga digit na magkaiba (prefix at suffix na pareho ay hindi)
+// Highlights the digits that differ (shared prefix and suffix are not highlighted)
 function diffPair(a, b) {
   var p = 0; while (p < a.length && p < b.length && a[p] === b[p]) p++;
   var s = 0; while (s < a.length - p && s < b.length - p && a[a.length-1-s] === b[b.length-1-s]) s++;
@@ -1145,7 +1145,7 @@ function fmtDay(ds) {
   return d.toLocaleDateString('en-PH', { month:'short', day:'numeric' });
 }
 function tripLabel(t) {
-  return fmtDay(t.deliveryDate) + ' · ' + (t.shipmentNumber ? '#' + t.shipmentNumber : 'blangko ang #') + ' · ' + (t.route || 'walang route') + (t.rate ? ' · ₱' + tripPeso(t.rate).toLocaleString() : '');
+  return fmtDay(t.deliveryDate) + ' · ' + (t.shipmentNumber ? '#' + t.shipmentNumber : 'blank #') + ' · ' + (t.route || 'no route') + (t.rate ? ' · ₱' + tripPeso(t.rate).toLocaleString() : '');
 }
 
 // ═══ REVIEW ═══════════════════════════════════════════
@@ -1160,13 +1160,13 @@ function actFixAllTypos() {
 }
 function actLink(i) {
   var sel = document.getElementById('cand-' + i);
-  if (!sel || !sel.value) { showToast('Pumili muna ng trip'); return; }
+  if (!sel || !sel.value) { showToast('Choose a trip first'); return; }
   setDecision(i, { link:parseInt(sel.value, 10) });
 }
 function actSetNum(i) {
   var inp = document.getElementById('num-' + i);
   var v = (inp && inp.value || '').replace(/\s+/g, '');
-  if (!isValidShipNum(v)) { showToast('Kailangan ay ' + SHIP_DIGITS + ' digits'); return; }
+  if (!isValidShipNum(v)) { showToast('Must be ' + SHIP_DIGITS + ' digits'); return; }
   setDecision(i, { num:v });
 }
 
@@ -1180,7 +1180,7 @@ document.addEventListener('click', function(e) {
 function renderFileChecks() {
   var html = '';
   parseErrors.forEach(function(e) {
-    html += '<div class="rv-file" style="border-left:4px solid var(--red)"><div style="font-size:13px;font-weight:700;color:var(--red)">❌ Hindi nabasa: ' + esc(e.fileName) + '</div>'
+    html += '<div class="rv-file" style="border-left:4px solid var(--red)"><div style="font-size:13px;font-weight:700;color:var(--red)">❌ Could not read: ' + esc(e.fileName) + '</div>'
          + '<div class="rv-meta">' + esc(e.error) + '</div></div>';
   });
   parsedFiles.forEach(function(pf) {
@@ -1189,17 +1189,17 @@ function renderFileChecks() {
     var totOk = pf.grandTotal > 0 && Math.abs(expected - pf.grandTotal) <= 1;
     html += '<div class="rv-file">'
       + '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px"><div><div style="font-size:14px;font-weight:700;color:var(--text)">SOA ' + esc(pf.soaNum || '—') + '</div>'
-      + '<div class="rv-meta">' + esc(pf.period || 'walang period') + ' · ' + esc(pf.fileName) + '</div></div></div>'
+      + '<div class="rv-meta">' + esc(pf.period || 'no period') + ' · ' + esc(pf.fileName) + '</div></div></div>'
       + '<div style="margin-top:8px">'
-      + '<div class="rv-chk"><span>Trips ayon sa SOA / nabasa</span><span class="' + (pf.totalTripsCount === rows ? 'good' : 'bad') + '">' + (pf.totalTripsCount || '—') + ' / ' + rows + (pf.totalTripsCount === rows ? ' ✓' : ' ✗') + '</span></div>'
-      + '<div class="rv-chk"><span>Kabuuang rate × 1.12 ' + (pf.sumExtra ? '(kasama toll/demurrage)' : '') + '</span><span>' + formatCurrency(expected) + '</span></div>'
-      + '<div class="rv-chk"><span>Grand Total sa SOA</span><span class="' + (totOk ? 'good' : 'caution') + '">' + formatCurrency(pf.grandTotal) + (totOk ? ' ✓' : ' ⚠ hindi tugma') + '</span></div>'
-      + (billCtx.existingSoaNums[pf.soaNum] ? '<div class="rv-note info">ℹ️ Nasa SOA Masters na ang SOA na ito — hindi na ito madodoble.</div>' : '')
+      + '<div class="rv-chk"><span>Trips per SOA / read</span><span class="' + (pf.totalTripsCount === rows ? 'good' : 'bad') + '">' + (pf.totalTripsCount || '—') + ' / ' + rows + (pf.totalTripsCount === rows ? ' ✓' : ' ✗') + '</span></div>'
+      + '<div class="rv-chk"><span>Total rate × 1.12 ' + (pf.sumExtra ? '(incl. toll/demurrage)' : '') + '</span><span>' + formatCurrency(expected) + '</span></div>'
+      + '<div class="rv-chk"><span>Grand Total on SOA</span><span class="' + (totOk ? 'good' : 'caution') + '">' + formatCurrency(pf.grandTotal) + (totOk ? ' ✓' : ' ⚠ mismatch') + '</span></div>'
+      + (billCtx.existingSoaNums[pf.soaNum] ? '<div class="rv-note info">ℹ️ This SOA is already in SOA Masters — it will not be duplicated.</div>' : '')
       + '</div>';
     if (pf.skipped.length) {
-      html += '<div class="rv-note" style="margin-top:8px">⚠️ ' + pf.skipped.length + ' row ang HINDI nabasa (hindi mabi-bill):<br>'
+      html += '<div class="rv-note" style="margin-top:8px">⚠️ ' + pf.skipped.length + ' row(s) were NOT read (cannot be billed):<br>'
         + pf.skipped.slice(0, 8).map(function(s){ return 'Row ' + s.xlRow + ': ' + esc(s.reason) + (s.plate ? ' · ' + esc(s.plate) : '') + (s.ship ? ' · #' + esc(s.ship) : ''); }).join('<br>')
-        + (pf.skipped.length > 8 ? '<br>…at ' + (pf.skipped.length - 8) + ' pa' : '') + '</div>';
+        + (pf.skipped.length > 8 ? '<br>…and ' + (pf.skipped.length - 8) + ' more' : '') + '</div>';
     }
     html += '</div>';
   });
@@ -1214,28 +1214,28 @@ function topHtml(r) {
     + '<div class="rv-meta">' + esc(fmtDay(r.soaRow.date)) + ' · ' + esc(r.soaRow.dest || '—') + (r.soaRow.rate ? ' · ' + formatCurrency(r.soaRow.rate) : '') + ' · SOA row ' + r.soaRow.xlRow + '</div>';
 }
 function undoHtml(i, r) {
-  return (isAdmin && decisions[r.key]) ? '<button class="rv-undo" onclick="actUndo(' + i + ')">↩ Ibalik ang pinili ko</button>' : '';
+  return (isAdmin && decisions[r.key]) ? '<button class="rv-undo" onclick="actUndo(' + i + ')">↩ Undo my choice</button>' : '';
 }
 
 function attnCard(r, i) {
   var h = '<div class="rv-card">' + topHtml(r);
   if (r.status === 'typo') {
     var d = diffPair(r.typoFlag.soaNum, r.typoFlag.tripsNum);
-    h += '<div class="rv-reason"><b>Posibleng typo (1 digit).</b> Alin ang tama?</div>'
+    h += '<div class="rv-reason"><b>Possible typo (1 digit).</b> Which one is right?</div>'
       + '<div class="rv-diff"><span>SOA</span><span class="sn">' + d[0] + '</span><span>Trips</span><span class="sn">' + d[1] + '</span></div>'
       + '<div class="rv-meta">Trips row ' + r.matchedTrip.rowIndex + ' · delivery ' + esc(r.matchedTrip.deliveryDate) + ' · ' + esc(r.matchedTrip.route || '') + '</div>';
-    if (isAdmin) h += '<div class="rv-actions"><button class="rv-btn go" onclick="actTypo(' + i + ',\'soa\')">✔ Tama ang SOA</button><button class="rv-btn" onclick="actTypo(' + i + ',\'trips\')">✔ Tama ang Trips</button></div>';
+    if (isAdmin) h += '<div class="rv-actions"><button class="rv-btn go" onclick="actTypo(' + i + ',\'soa\')">✔ SOA is right</button><button class="rv-btn" onclick="actTypo(' + i + ',\'trips\')">✔ Trips is right</button></div>';
   } else if (r.status === 'invalid') {
-    h += '<div class="rv-reason"><b>❌ ' + esc(r.invalidReason) + '</b><br>Hindi ito isusulat sa Trips hangga\'t hindi naitatama.</div>';
-    if (r.candidates.length) h += '<div class="rv-meta">Posibleng trip: ' + r.candidates.slice(0, 3).map(function(t){ return esc(tripLabel(t)); }).join(' &nbsp;|&nbsp; ') + '</div>';
-    if (isAdmin) h += '<div class="rv-actions"><input class="fi" id="num-' + i + '" inputmode="numeric" maxlength="' + SHIP_DIGITS + '" placeholder="Tamang ' + SHIP_DIGITS + '-digit #" style="flex:2;min-width:140px;padding:10px 12px;font-size:14px"><button class="rv-btn go" onclick="actSetNum(' + i + ')">Gamitin</button></div>'
-      + '<div class="rv-meta" style="margin-top:6px">Hindi nababago ng app ang orihinal na Excel — itama rin doon.</div>';
+    h += '<div class="rv-reason"><b>❌ ' + esc(r.invalidReason) + '</b><br>It will not be written to Trips until corrected.</div>';
+    if (r.candidates.length) h += '<div class="rv-meta">Possible trips: ' + r.candidates.slice(0, 3).map(function(t){ return esc(tripLabel(t)); }).join(' &nbsp;|&nbsp; ') + '</div>';
+    if (isAdmin) h += '<div class="rv-actions"><input class="fi" id="num-' + i + '" inputmode="numeric" maxlength="' + SHIP_DIGITS + '" placeholder="Correct ' + SHIP_DIGITS + '-digit #" style="flex:2;min-width:140px;padding:10px 12px;font-size:14px"><button class="rv-btn go" onclick="actSetNum(' + i + ')">Use</button></div>'
+      + '<div class="rv-meta" style="margin-top:6px">The app does not change the original Excel — correct it there too.</div>';
   } else {
     h += '<div class="rv-reason">' + esc(r.diagnosis) + '</div>';
     if (isAdmin && r.candidates.length) {
-      h += '<select class="fi rv-sel" id="cand-' + i + '"><option value="">Pumili ng trip…</option>'
+      h += '<select class="fi rv-sel" id="cand-' + i + '"><option value="">Choose a trip…</option>'
         + r.candidates.map(function(t){ return '<option value="' + t.rowIndex + '">' + esc(tripLabel(t)) + '</option>'; }).join('') + '</select>'
-        + '<div class="rv-actions"><button class="rv-btn go" onclick="actLink(' + i + ')">🔗 Ipares sa trip na ito</button></div>';
+        + '<div class="rv-actions"><button class="rv-btn go" onclick="actLink(' + i + ')">🔗 Match to this trip</button></div>';
     }
   }
   return h + flagsHtml(r) + '</div>';
@@ -1254,32 +1254,32 @@ function renderReview() {
   });
 
   document.getElementById('match-stats').innerHTML = [
-    { label:'Kabuuang row',      val:R.length,               cls:'' },
-    { label:'Handa na ✅',        val:ok.length + warn.length, cls:'green' },
-    { label:'Kailangang ayusin', val:attn.length,            cls:attn.length ? 'red' : 'green' },
-    { label:'Naka-bill na',      val:billed.length,          cls:'blue' }
+    { label:'Total rows',      val:R.length,               cls:'' },
+    { label:'Ready ✅',        val:ok.length + warn.length, cls:'green' },
+    { label:'Needs fixing', val:attn.length,            cls:attn.length ? 'red' : 'green' },
+    { label:'Already billed',      val:billed.length,          cls:'blue' }
   ].map(function(s) { return '<div class="stat-box"><div class="stat-label">' + s.label + '</div><div class="stat-val ' + s.cls + '">' + s.val + '</div></div>'; }).join('');
 
-  // 1) Kailangang ayusin
+  // 1) Needs fixing
   var typoCount = R.filter(function(r){ return r.status === 'typo'; }).length;
   var attnHtml = '';
   if (attn.length) {
-    attnHtml = '<div class="rv-sec" style="color:var(--red)">⚠️ Kailangang ayusin (' + attn.length + ')</div>'
-      + (isAdmin && typoCount > 1 ? '<button class="rv-btn go" style="width:100%;margin-bottom:10px" onclick="actFixAllTypos()">✔ Gamitin ang SOA # sa lahat ng ' + typoCount + ' typo</button>' : '')
+    attnHtml = '<div class="rv-sec" style="color:var(--red)">⚠️ Needs fixing (' + attn.length + ')</div>'
+      + (isAdmin && typoCount > 1 ? '<button class="rv-btn go" style="width:100%;margin-bottom:10px" onclick="actFixAllTypos()">✔ Use the SOA # for all ' + typoCount + ' typo</button>' : '')
       + attn.map(function(i){ return attnCard(R[i], i); }).join('');
   } else if (R.length) {
-    attnHtml = '<div class="rv-card info"><b>✅ Walang kailangang ayusin.</b></div>';
+    attnHtml = '<div class="rv-card info"><b>✅ Nothing to fix.</b></div>';
   }
   document.getElementById('review-attn').innerHTML = attnHtml;
 
-  // 2) Suriin (napares pero may babala)
+  // 2) Check (matched, with warnings)
   document.getElementById('review-warn').innerHTML = warn.length
-    ? '<div class="rv-sec" style="color:var(--orange)">👀 Suriin (' + warn.length + ') — napares, may babala</div>'
+    ? '<div class="rv-sec" style="color:var(--orange)">👀 Check (' + warn.length + ') — matched, with warnings</div>'
       + warn.map(function(i) { var r = R[i];
           return '<div class="rv-card warn">' + topHtml(r) + '<div class="rv-meta">→ Trips row ' + r.matchedTrip.rowIndex + ' · delivery ' + esc(r.deliveryDate) + '</div>' + flagsHtml(r) + undoHtml(i, r) + '</div>'; }).join('')
     : '';
 
-  // 3) OK — naka-collapse
+  // 3) OK — collapsed
   function rowHtml(i) {
     var r = R[i];
     return '<div class="rv-row"><span style="width:46px;color:var(--text2)">' + esc(fmtDay(r.soaRow.date)) + '</span><span class="badge">' + esc(r.soaRow.truck) + '</span>'
@@ -1287,9 +1287,9 @@ function renderReview() {
       + (r.flags.length ? '<div style="width:100%">' + flagsHtml(r) + '</div>' : '') + (decisions[r.key] ? '<div style="width:100%">' + undoHtml(i, r) + '</div>' : '') + '</div>';
   }
   document.getElementById('review-ok').innerHTML = ok.length
-    ? '<details class="rv-wrap"' + (attn.length || warn.length ? '' : ' open') + '><summary style="color:var(--green)">✅ OK — handa nang i-bill (' + ok.length + ')</summary>' + ok.map(rowHtml).join('') + '</details>' : '';
+    ? '<details class="rv-wrap"' + (attn.length || warn.length ? '' : ' open') + '><summary style="color:var(--green)">✅ OK — ready to bill (' + ok.length + ')</summary>' + ok.map(rowHtml).join('') + '</details>' : '';
   document.getElementById('review-billed').innerHTML = billed.length
-    ? '<details class="rv-wrap"><summary style="color:var(--blue)">🔵 Naka-bill na — lalaktawan (' + billed.length + ')</summary>' + billed.map(rowHtml).join('') + '</details>' : '';
+    ? '<details class="rv-wrap"><summary style="color:var(--blue)">🔵 Already billed — will be skipped (' + billed.length + ')</summary>' + billed.map(rowHtml).join('') + '</details>' : '';
 
   // Commit
   var ready = R.filter(function(r){ return r.status === 'matched'; }).length;
@@ -1297,28 +1297,28 @@ function renderReview() {
   var btn = document.getElementById('commit-btn');
   btn.disabled = !ready;
   btn.style.opacity = ready ? '' : '0.5';
-  btn.textContent = ready ? '✅ I-save ang ' + ready + ' trip sa Google Sheets' : 'Walang handang i-save';
+  btn.textContent = ready ? '✅ Save ' + ready + ' trip(s) to Google Sheets' : 'Nothing ready to save';
   document.getElementById('commit-note').textContent =
-    (attn.length ? attn.length + ' hindi isasama hangga\'t hindi naaayos · ' : '') + (billed.length ? billed.length + ' naka-bill na (lalaktawan) · ' : '')
-    + 'Isusulat ang final na shipment # sa Trips at ibi-bill ito.';
+    (attn.length ? attn.length + ' excluded until fixed · ' : '') + (billed.length ? billed.length + ' already billed (skipped) · ' : '')
+    + 'The final shipment # will be written to Trips and billed.';
 }
 
 // ═══ COMMIT TO SHEETS ════════════════════════════════
 function commitToSheets() {
   if (!isAdmin) { showToast('❌ Admin only'); return; }
   var toCommit = matchResults.filter(function(r){ return r.status === 'matched'; });
-  if (!toCommit.length) { showToast('⚠️ Walang handang i-save'); return; }
+  if (!toCommit.length) { showToast('⚠️ Nothing ready to save'); return; }
   var blocked = matchResults.filter(function(r){ return ATTN_STATUS[r.status]; });
   var replace = toCommit.filter(function(r){ var o = (r.matchedTrip.shipmentNumber || '').trim(); return o && o !== r.finalNum; }).length;
   var fill    = toCommit.filter(function(r){ return !(r.matchedTrip.shipmentNumber || '').trim(); }).length;
 
-  document.getElementById('confirm-title').textContent = 'I-save sa Google Sheets?';
+  document.getElementById('confirm-title').textContent = 'Save to Google Sheets?';
   document.getElementById('confirm-msg').innerHTML =
-    '• <strong>' + toCommit.length + ' row</strong> sa Billing Statement<br>'
-    + '• I-mark na <strong>Billed = Yes</strong> ang ' + toCommit.length + ' trip<br>'
-    + (fill    ? '• Lalagyan ng shipment # ang ' + fill + ' trip na blangko<br>' : '')
-    + (replace ? '• <strong style="color:var(--orange)">Papalitan</strong> ang shipment # ng ' + replace + ' trip<br>' : '')
-    + (blocked.length ? '<br><span style="color:var(--red)">' + blocked.length + ' row ang HINDI isasama (kailangan pang ayusin).</span>' : '');
+    '• <strong>' + toCommit.length + ' row(s)</strong> in Billing Statement<br>'
+    + '• Mark ' + toCommit.length + ' trip(s) as <strong>Billed = Yes</strong><br>'
+    + (fill    ? '• Add the shipment # to ' + fill + ' blank trip(s)<br>' : '')
+    + (replace ? '• <strong style="color:var(--orange)">Replace</strong> the shipment # of ' + replace + ' trip(s)<br>' : '')
+    + (blocked.length ? '<br><span style="color:var(--red)">' + blocked.length + ' row(s) will NOT be included (still need fixing).</span>' : '');
   document.getElementById('confirm-ok').className = 'cb cb-green';
   document.getElementById('confirm-ok').textContent = 'Proceed';
   document.getElementById('confirm-ok').onclick = doCommit;
@@ -1427,9 +1427,9 @@ function doCommit() {
     })
     .catch(function(err) {
       hideSaving();
-      var done = stage === 1 ? 'Wala pang naisusulat.'
-               : stage === 2 ? 'Naisulat na ang Billing Statement pero HINDI pa ang Trips — huwag mag-upload ulit; ipaayos muna.'
-               : 'Naisulat na ang Billing Statement at Trips; ang SOA Masters ang bigo.';
+      var done = stage === 1 ? 'Nothing has been written yet.'
+               : stage === 2 ? 'Billing Statement was written but Trips was NOT — do not upload again; have it fixed first.'
+               : 'Billing Statement and Trips were written; SOA Masters failed.';
       showToast('❌ Save failed (step ' + stage + '/3): ' + err.message + ' · ' + done);
       console.error('doCommit error:', err);
     });
@@ -1580,13 +1580,13 @@ function selectBillingDay(dateStr) {
 // ═══ SOA MONITOR ══════════════════════════════════════
 const TAB_PAY = 'SOA Payments';
 const PAY_HEADER = ['Key','Check No','Check Date','Reference','Invoice','SOA#','Gross','Vatable','Input Tax','Deduction','WHT','Net','Uploaded'];
-var soaPayments = [];          // mga linya mula sa payment slips
+var soaPayments = [];          // lines from payment slips
 var soaFilter = 'all';
 var SOA_STATE = {
-  unpaid: { label:'Di pa bayad', color:'var(--blue)',   cls:'pending', order:0 },
-  short:  { label:'Kulang',      color:'var(--orange)', cls:'partial', order:1 },
-  over:   { label:'Sobra',       color:'var(--purple)', cls:'over',    order:2 },
-  paid:   { label:'Bayad',       color:'var(--green)',  cls:'paid',    order:3 }
+  unpaid: { label:'Unpaid', color:'var(--blue)',   cls:'pending', order:0 },
+  short:  { label:'Short',      color:'var(--orange)', cls:'partial', order:1 },
+  over:   { label:'Over',       color:'var(--purple)', cls:'over',    order:2 },
+  paid:   { label:'Paid',       color:'var(--green)',  cls:'paid',    order:3 }
 };
 
 function cents(n) { return Math.round(tripPeso(n) * 100); }
@@ -1611,7 +1611,7 @@ function parsePayRows(rows) {
   }).filter(function(p){ return p.key; });
 }
 
-// Kulang / Sobra / Bayad: Net natanggap + bawas laban sa Gross ng SOA (₱1 palugit)
+// Short / Over / Paid: net received + deductions vs the SOA gross (₱1 tolerance)
 function classifySOA(grandC, netC, dedC, status) {
   if (netC === 0 && dedC === 0) return status === 'Paid' ? 'paid' : 'unpaid';
   var diff = netC + dedC - grandC;
@@ -1631,9 +1631,9 @@ function soaInfo(r) {
 
 function fetchSoaAndPayments() {
   return Promise.all([ apiGet(TAB_SOA + '!A2:M'), apiGet(TAB_PAY + '!A2:M') ]).then(function(res) {
-    // 400 = wala pang ganoong sheet. Ibang error = huwag ituloy (baka madoble ang record).
+    // 400 = sheet does not exist yet. Any other error = stop (avoids duplicate records).
     res.forEach(function(x) {
-      if (x.error && x.error.code !== 400) throw new Error(x.error.message || 'Hindi mabasa ang sheet');
+      if (x.error && x.error.code !== 400) throw new Error(x.error.message || 'Cannot read the sheet');
     });
     return { soas:parseSoaRows(res[0].values), pays:parsePayRows(res[1].values),
              payRowCount:(res[1].values || []).length, paySheetMissing:!!res[1].error };
@@ -1648,7 +1648,7 @@ function loadSOAData() {
     renderSOAMonitor();
   }).catch(function(err) {
     document.getElementById('soa-list').innerHTML =
-      '<div class="empty-hint">Hindi ma-load ang SOA.<br>' + esc(err.message) + '</div>';
+      '<div class="empty-hint">Could not load SOAs.<br>' + esc(err.message) + '</div>';
     console.error(err);
   });
 }
@@ -1706,9 +1706,9 @@ function renderSOASummary() {
   var other = ded - wht;
   document.getElementById('soa-summary-stats').innerHTML =
       box('Gross (SOA)', gross, '', allSOAs.length + ' SOA')
-    + box('Net natanggap', net, 'green', 'pumasok na pera')
-    + box('Bawas', ded, 'red', wht ? 'Tax 2%: ' + money(wht) + (other ? ' · iba/walang detalye: ' + money(other) : '') : 'tax at iba pa')
-    + box('Sisingilin pa', due, due > 0 ? 'orange' : 'green', dueCount + ' SOA (di bayad o kulang)');
+    + box('Net Received', net, 'green', 'cash received')
+    + box('Deductions', ded, 'red', wht ? 'Tax 2%: ' + money(wht) + (other ? ' · other/no detail: ' + money(other) : '') : 'tax and others')
+    + box('To Collect', due, due > 0 ? 'orange' : 'green', dueCount + ' SOA (unpaid or short)');
 }
 
 function matchesFilter(i, f) {
@@ -1720,7 +1720,7 @@ function matchesFilter(i, f) {
 function renderSOAChips() {
   var infos = allSOAs.map(soaInfo);
   document.getElementById('soa-chips').innerHTML =
-    [['all','Lahat'],['unpaid','Di pa bayad'],['short','Kulang'],['over','Sobra'],['paid','Bayad'],['ded','May bawas']].map(function(c) {
+    [['all','All'],['unpaid','Unpaid'],['short','Short'],['over','Over'],['paid','Paid'],['ded','With deductions']].map(function(c) {
       var n = infos.filter(function(i){ return matchesFilter(i, c[0]); }).length;
       return '<button class="chip' + (soaFilter === c[0] ? ' active' : '') + '" onclick="setSOAFilter(\'' + c[0] + '\')">'
         + c[1] + ' <b>' + n + '</b></button>';
@@ -1738,22 +1738,22 @@ function renderSOAList() {
     return (SOA_STATE[a.i.state].order - SOA_STATE[b.i.state].order) || b.r.soaNum.localeCompare(a.r.soaNum, undefined, { numeric:true });
   });
   var el = document.getElementById('soa-list');
-  if (!list.length) { el.innerHTML = '<div class="empty-hint">Walang SOA sa listahang ito.</div>'; return; }
+  if (!list.length) { el.innerHTML = '<div class="empty-hint">No SOA in this list.</div>'; return; }
 
   el.innerHTML = list.map(function(x) {
     var r = x.r, i = x.i, st = SOA_STATE[i.state];
-    var note = i.noDetail ? 'Bayad (walang detalye)'
-             : i.state === 'short' ? 'Kulang ' + money(i.balance)
-             : i.state === 'over'  ? 'Sobra ' + money(-i.balance)
-             : i.state === 'unpaid' ? (r.dateSent ? 'Naipadala: ' + esc(r.dateSent) : 'Wala pang bayad')
-             : (r.dateReceived ? 'Natanggap: ' + esc(r.dateReceived) : 'Kumpleto');
+    var note = i.noDetail ? 'Paid (no detail)'
+             : i.state === 'short' ? 'Short ' + money(i.balance)
+             : i.state === 'over'  ? 'Over ' + money(-i.balance)
+             : i.state === 'unpaid' ? (r.dateSent ? 'Sent: ' + esc(r.dateSent) : 'No payment yet')
+             : (r.dateReceived ? 'Received: ' + esc(r.dateReceived) : 'Complete');
     return '<div class="soa-card" data-soa="' + esc(r.soaNum) + '" onclick="openSOADetail(' + r.rowIndex + ')" style="border-left-color:' + st.color + '">'
       + '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:8px">'
       + '<div><div class="soa-num">SOA ' + esc(r.soaNum) + '</div><div class="soa-period" style="margin-bottom:0">' + esc(r.period || '—') + '</div></div>'
       + '<span class="soa-status-badge ' + st.cls + '">' + st.label + '</span></div>'
       + '<div class="soa-amounts" style="margin-bottom:8px">'
       + '<div class="soa-amount-box"><div class="soa-amount-label">Gross</div><div class="soa-amount-val">' + money(i.gross) + '</div></div>'
-      + '<div class="soa-amount-box"><div class="soa-amount-label">Bawas</div><div class="soa-amount-val ' + (i.ded ? 'red' : '') + '">' + money(i.ded) + '</div></div>'
+      + '<div class="soa-amount-box"><div class="soa-amount-label">Deductions</div><div class="soa-amount-val ' + (i.ded ? 'red' : '') + '">' + money(i.ded) + '</div></div>'
       + '<div class="soa-amount-box"><div class="soa-amount-label">Net</div><div class="soa-amount-val green">' + money(i.net) + '</div></div>'
       + '</div><div style="font-size:11px;font-weight:600;color:' + (i.state === 'paid' ? 'var(--text3)' : st.color) + '">' + note + '</div></div>';
   }).join('');
@@ -1771,14 +1771,14 @@ function openSOADetail(rowIndex) {
   if (!currentSOA) return;
   var r = currentSOA, i = soaInfo(r), st = SOA_STATE[i.state];
   document.getElementById('soa-sheet-title').textContent = 'SOA ' + r.soaNum;
-  document.getElementById('soa-sheet-sub').textContent = (r.period || 'Walang period') + ' · ' + (i.noDetail ? 'Bayad (walang detalye)' : st.label);
+  document.getElementById('soa-sheet-sub').textContent = (r.period || 'No period') + ' · ' + (i.noDetail ? 'Paid (no detail)' : st.label);
 
   var dedRows = i.lines.length
-    ? finRow('Bawas: Withholding tax', money(i.wht), 'var(--red)') + finRow('Bawas: iba pa', money(i.ded - i.wht), 'var(--red)')
-    : finRow('Bawas', money(i.ded), 'var(--red)');
+    ? finRow('Less: Withholding tax', money(i.wht), 'var(--red)') + finRow('Less: Other', money(i.ded - i.wht), 'var(--red)')
+    : finRow('Deductions', money(i.ded), 'var(--red)');
   var payRows = i.lines.map(function(p) {
     return '<div class="pay-hist"><div><b>' + esc(p.invoice) + '</b> · Check ' + esc(p.checkNo) + ' · ' + esc(p.checkDate) + '</div>'
-      + '<div>Gross ' + money(p.gross) + ' − Tax ' + money(p.wht) + (p.deduction ? ' − Bawas ' + money(p.deduction) : '') + ' = <b>Net ' + money(p.net) + '</b></div></div>';
+      + '<div>Gross ' + money(p.gross) + ' − Tax ' + money(p.wht) + (p.deduction ? ' − Deduction ' + money(p.deduction) : '') + ' = <b>Net ' + money(p.net) + '</b></div></div>';
   }).join('');
   function field(label, type, id, val) {
     return '<div class="fg"><label class="fl">' + label + '</label><input class="fi" type="' + type + '" id="' + id + '" value="' + esc(val || '') + '"></div>';
@@ -1787,18 +1787,18 @@ function openSOADetail(rowIndex) {
   document.getElementById('soa-sheet-body').innerHTML =
       '<div class="neu-card" style="padding:14px;margin-bottom:14px">'
     + finRow('Gross (SOA)', money(i.gross), 'var(--text)')
-    + finRow('kasama ang VAT', formatCurrency(r.vatAmt), 'var(--text3)')
+    + finRow('VAT included', formatCurrency(r.vatAmt), 'var(--text3)')
     + dedRows
-    + finRow('Net natanggap', money(i.net), 'var(--green)')
-    + (i.balance < -100 ? finRow('Sobra', money(-i.balance), 'var(--purple)')
-                        : finRow('Kulang / sisingilin', money(Math.abs(i.balance) <= 100 ? 0 : i.balance), i.balance > 100 ? 'var(--orange)' : 'var(--green)'))
+    + finRow('Net Received', money(i.net), 'var(--green)')
+    + (i.balance < -100 ? finRow('Over', money(-i.balance), 'var(--purple)')
+                        : finRow('Short / to collect', money(Math.abs(i.balance) <= 100 ? 0 : i.balance), i.balance > 100 ? 'var(--orange)' : 'var(--green)'))
     + '</div>'
-    + (payRows ? '<div class="card-title">Mga bayad mula sa slip</div><div style="margin-bottom:14px">' + payRows + '</div>' : '')
-    + '<div class="card-title">I-edit nang mano-mano</div>'
-    + field('Petsa ng pagpapadala', 'date', 'soa-edit-sent', r.dateSent)
-    + field('Net natanggap (₱)', 'number', 'soa-edit-received', r.amtReceived)
-    + field('Kabuuang bawas: tax + iba (₱)', 'number', 'soa-edit-deductions', r.deductions)
-    + field('Petsa natanggap', 'date', 'soa-edit-date-received', r.dateReceived)
+    + (payRows ? '<div class="card-title">Payments from slips</div><div style="margin-bottom:14px">' + payRows + '</div>' : '')
+    + '<div class="card-title">Manual Edit</div>'
+    + field('Date Sent', 'date', 'soa-edit-sent', r.dateSent)
+    + field('Net Received (₱)', 'number', 'soa-edit-received', r.amtReceived)
+    + field('Total Deductions: tax + others (₱)', 'number', 'soa-edit-deductions', r.deductions)
+    + field('Date Received', 'date', 'soa-edit-date-received', r.dateReceived)
     + field('OR / Check Number', 'text', 'soa-edit-or', r.orNumber)
     + field('Notes', 'text', 'soa-edit-notes', r.notes)
     + '<div class="btn-row" style="margin-top:8px">'
@@ -1814,10 +1814,10 @@ function saveSOAEdit() {
   var r = currentSOA, val = function(id){ return document.getElementById(id).value; };
   var edit = { dateSent:val('soa-edit-sent'), amtReceived:tripPeso(val('soa-edit-received')), dateReceived:val('soa-edit-date-received'),
                deductions:tripPeso(val('soa-edit-deductions')), orNumber:val('soa-edit-or'), notes:val('soa-edit-notes') };
-  // Awtomatiko ang status. Ang lumang "Paid" na walang halaga ay nananatiling Paid.
+  // Status is automatic. An old "Paid" record with no amounts stays Paid.
   var keep = (!r.amtReceived && !r.deductions) ? r.status : 'Pending';
   edit.status = statusFor(classifySOA(cents(r.grandTotal), cents(edit.amtReceived), cents(edit.deductions), keep));
-  // Kung blangko ang date input dahil iba ang format sa sheet, huwag burahin
+  // Do not erase a date that shows blank only because the sheet uses another format
   if (!edit.dateSent && r.dateSent && !/^\d{4}-\d\d-\d\d$/.test(r.dateSent)) edit.dateSent = r.dateSent;
   if (!edit.dateReceived && r.dateReceived && !/^\d{4}-\d\d-\d\d$/.test(r.dateReceived)) edit.dateReceived = r.dateReceived;
 
@@ -1837,15 +1837,15 @@ function loadTesseract() {
   if (window.Tesseract) return Promise.resolve();
   return new Promise(function(res, rej) {
     var s = document.createElement('script'); s.src = TESS_SRC;
-    s.onload = res; s.onerror = function(){ rej(new Error('Hindi ma-load ang OCR (check internet)')); };
+    s.onload = res; s.onerror = function(){ rej(new Error('Could not load OCR (check your internet)')); };
     document.head.appendChild(s);
   });
 }
-// W = lapad, R = laki ng paligid, T = threshold. Grayscale + local-contrast threshold (tinatanggal ang anino at watermark)
+// W = width, R = neighbourhood radius, T = threshold. Grayscale + local-contrast threshold (removes shadows and watermark)
 function prepareImage(file, W, R, T) {
   return new Promise(function(resolve, reject) {
     var img = new Image(), url = URL.createObjectURL(file);
-    img.onerror = function(){ URL.revokeObjectURL(url); reject(new Error('Hindi mabuksan ang picture')); };
+    img.onerror = function(){ URL.revokeObjectURL(url); reject(new Error('Cannot open the photo')); };
     img.onload = function() {
       var k = W / img.width, H = Math.round(img.height * k);
       var cv = document.createElement('canvas'); cv.width = W; cv.height = H;
@@ -1866,7 +1866,7 @@ function prepareImage(file, W, R, T) {
   });
 }
 
-// ── Basahin ang text ng OCR → mga linya ng slip (lahat ng halaga ay sentimo) ──
+// ── Parse OCR text → slip lines (all amounts are in centavos) ──
 var MONEY_RE = /-?\d+(?:[.,] ?\d{3})*[.,]\d\d(?!\d)/g;
 function toCents(s) { var n = parseInt(String(s).replace(/\D/g, ''), 10); return isNaN(n) ? 0 : n; }
 function near(a, b) { return Math.abs(a - b) <= 2; }
@@ -1904,7 +1904,7 @@ function mostCommon(list) {
   return best;
 }
 
-// Pagsamahin ang ilang basa ng iisang picture: botohan sa bawat linya
+// Merge several reads of the same photo: vote on each line
 function mergeSlipPasses(passes) {
   var base = passes.slice().sort(function(a, b) {
     return b.lines.filter(slipLineOk).length - a.lines.filter(slipLineOk).length;
@@ -1929,7 +1929,7 @@ function mergeSlipPasses(passes) {
     line.unsure = invs.some(function(v){ return v !== inv; });
     out.lines.push(line);
   });
-  // Mga linyang hindi pumasa sa math: isama pa rin (pula) kung wala pang katumbas
+  // Lines that fail the math check: still include (red) if there is no equivalent line
   base.forEach(function(p) {
     p.lines.forEach(function(l) {
       if (slipLineOk(l)) return;
@@ -1942,26 +1942,26 @@ function mergeSlipPasses(passes) {
   return out;
 }
 // ── Google Cloud Vision ──
-// BABALA: nakikita ng kahit sino ang key na ito kapag naka-publish ang page.
-// Dapat naka-restrict sa Google Cloud: website (HTTP referrer) + Cloud Vision API lang.
+// WARNING: anyone can see this key once the page is published.
+// Restrict it in Google Cloud: website (HTTP referrer) + Cloud Vision API only.
 var DEFAULT_VISION_API_KEY = 'AIzaSyCCRYSXWtSHk1JGdMZUveOKTT0u_yy7RJk';
 var VISION_KEY_STORE = 'visionApiKey';
 function storedVisionKey() { try { return (localStorage.getItem(VISION_KEY_STORE) || '').trim(); } catch (e) { return ''; } }
-// Ang key na na-paste sa device na ito ang inuuna; kung wala, ang nakalagay sa itaas
+// A key pasted on this device takes priority; otherwise the one above is used
 function visionKey() { return storedVisionKey() || DEFAULT_VISION_API_KEY; }
 
 function setVisionKey() {
-  var v = window.prompt('Ibang Google Vision API key para sa device na ito.\nIwanang blangko para gamitin ang key ng app.', storedVisionKey());
+  var v = window.prompt('Use a different Google Vision API key on this device.\nLeave blank to use the app key.', storedVisionKey());
   if (v === null) return;
   try { v.trim() ? localStorage.setItem(VISION_KEY_STORE, v.trim()) : localStorage.removeItem(VISION_KEY_STORE); }
-  catch (e) { showToast('❌ Hindi ma-save ang key sa browser na ito'); }
+  catch (e) { showToast('❌ Cannot save the key in this browser'); }
   renderOcrMode();
 }
 function renderOcrMode() {
-  document.getElementById('ocr-mode').textContent = visionKey() ? 'OCR: Google Vision' : 'OCR: libre (sa device)';
+  document.getElementById('ocr-mode').textContent = visionKey() ? 'OCR: Google Vision' : 'OCR: free (on device)';
 }
 
-// Binubuo ulit ang mga linya ng slip mula sa posisyon ng bawat salita (itinutuwid muna ang tagilid)
+// Rebuild slip lines from word positions (tilt is corrected first)
 function visionLines(fta) {
   var words = [];
   ((fta && fta.pages) || []).forEach(function(pg) {
@@ -1994,7 +1994,7 @@ function visionLines(fta) {
   lines.sort(function(p, q){ return p[0].y - q[0].y; });
   return lines.map(function(l) {
     return l.reduce(function(s, it, i) {
-      // Halos walang pagitan = iisang salita (hal. "1,663" "." "50")
+      // Almost no gap = same word (e.g. "1,663" "." "50")
       return s + (i && it.left - l[i-1].right > it.h * 0.25 ? ' ' : '') + it.text;
     }, '');
   }).join('\n');
@@ -2003,7 +2003,7 @@ function visionLines(fta) {
 function imageToBase64(file) {
   return new Promise(function(resolve, reject) {
     var img = new Image(), url = URL.createObjectURL(file);
-    img.onerror = function(){ URL.revokeObjectURL(url); reject(new Error('Hindi mabuksan ang picture')); };
+    img.onerror = function(){ URL.revokeObjectURL(url); reject(new Error('Cannot open the photo')); };
     img.onload = function() {
       var k = Math.min(1, 3000 / Math.max(img.width, img.height));
       var cv = document.createElement('canvas');
@@ -2030,8 +2030,8 @@ async function readSlipWithVision(file, key) {
 }
 
 // ═══ PAYMENT REVIEW & SAVE ════════════════════════════
-var paySlips = [];     // mga slip na nire-review (halaga sa sentimo)
-var payManual = {};    // soaNum -> 'skip' | 'replace' | 'add' (kapag may mano-manong record na)
+var paySlips = [];     // slips under review (amounts in centavos)
+var payManual = {};    // soaNum -> 'skip' | 'replace' | 'add' (when a manual record already exists)
 
 var OCR_PASSES = [[3000,30,0.85],[2400,20,0.90],[3000,40,0.88]];
 
@@ -2041,17 +2041,17 @@ async function readPaymentImages(fileList) {
   if (!files.length) return;
   var worker = null, failed = [], read = [], key = visionKey(), visionError = '';
 
-  // Libreng OCR: tatlong pasada, tapos botohan
+  // Free OCR: three passes, then vote
   async function readSlipLocally(file, label) {
     if (!worker) {
-      showSaving('Inihahanda ang OCR...');
+      showSaving('Preparing OCR...');
       await loadTesseract();
       worker = await Tesseract.createWorker('eng');
       await worker.setParameters({ tessedit_pageseg_mode:'6', preserve_interword_spaces:'1' });
     }
     var passes = [];
     for (var p = 0; p < OCR_PASSES.length; p++) {
-      showSaving(label + ' (pasada ' + (p+1) + '/' + OCR_PASSES.length + ')...');
+      showSaving(label + ' (pass ' + (p+1) + '/' + OCR_PASSES.length + ')...');
       var cv = await prepareImage(file, OCR_PASSES[p][0], OCR_PASSES[p][1], OCR_PASSES[p][2]);
       passes.push(parseSlipText((await worker.recognize(cv)).data.text));
       cv.width = cv.height = 1;
@@ -2060,18 +2060,18 @@ async function readPaymentImages(fileList) {
   }
 
   try {
-    showSaving('Inihahanda...');
+    showSaving('Preparing...');
     var d = await fetchSoaAndPayments();
     allSOAs = d.soas; soaPayments = d.pays; renderSOAMonitor();
     for (var f = 0; f < files.length; f++) {
       try {
-        var label = 'Binabasa ang picture ' + (f+1) + '/' + files.length, s = null;
+        var label = 'Reading photo ' + (f+1) + '/' + files.length, s = null;
         if (key && !visionError) {
           showSaving(label + ' (Google Vision)...');
           try { s = await readSlipWithVision(files[f], key); }
           catch (e) { console.error(e); visionError = e.message; }
         }
-        var engine = s && s.lines.length ? 'Google Vision' : 'libreng OCR';
+        var engine = s && s.lines.length ? 'Google Vision' : 'free OCR';
         if (!s || !s.lines.length) s = await readSlipLocally(files[f], label);
         if (!s.lines.length) { failed.push(files[f].name); continue; }
         s.name = files[f].name; s.url = URL.createObjectURL(files[f]); s.engine = engine;
@@ -2082,8 +2082,8 @@ async function readPaymentImages(fileList) {
     hideSaving();
     if (read.length) { paySlips = read; payManual = {}; openPayReview(); }
     var warn = [];
-    if (visionError) warn.push('Hindi gumana ang Google Vision: ' + visionError);
-    if (failed.length) warn.push('Hindi nabasa: ' + failed.join(', ') + ' (kunan ulit nang tuwid at maliwanag)');
+    if (visionError) warn.push('Google Vision failed: ' + visionError);
+    if (failed.length) warn.push('Could not read: ' + failed.join(', ') + ' (retake it straight and well lit)');
     if (warn.length) window.alert('⚠️ ' + warn.join('\n\n'));
   } catch (err) {
     hideSaving(); showToast('❌ ' + err.message); console.error(err);
@@ -2095,7 +2095,7 @@ async function readPaymentImages(fileList) {
 function blankLine() { return { invoice:'', gross:0, vatable:0, inputTax:0, deduction:0, wht:0, net:0 }; }
 
 function manualSlip() {
-  paySlips = [{ name:'Mano-mano', checkNo:'', checkDate:'', reference:'', amount:0, totalNet:0, lines:[blankLine()] }];
+  paySlips = [{ name:'Manual entry', checkNo:'', checkDate:'', reference:'', amount:0, totalNet:0, lines:[blankLine()] }];
   payManual = {};
   fetchSoaAndPayments().then(function(d) {
     allSOAs = d.soas; soaPayments = d.pays; renderSOAMonitor(); openPayReview();
@@ -2112,7 +2112,7 @@ function soaCandidates(invoice, soas) {
   });
 }
 
-// Sinusuri ang bawat linya; ang walang problema lang ang puwedeng i-save
+// Check every line; only lines without problems can be saved
 function evaluatePay(slips, soas, ledger) {
   var seen = {}, used = {};
   ledger.forEach(function(p){ seen[p.key] = 'ledger'; });
@@ -2124,14 +2124,14 @@ function evaluatePay(slips, soas, ledger) {
       e.cands = cands;
       e.soa = cands.length === 1 ? cands[0] : cands.find(function(c){ return c.soaNum === l.soaNum; });
       e.key = s.checkNo + '|' + l.invoice;
-      if (!s.checkNo) e.problem = 'Ilagay ang Check Number';
-      else if (!/^\d{4}-\d\d-\d\d$/.test(s.checkDate)) e.problem = 'Ilagay ang petsa ng tseke';
-      else if (!/^\d{3}A?$/.test(l.invoice)) e.problem = 'Ilagay ang InvoiceNo (hal. 394 o 394A)';
-      else if (!slipLineOk(l)) e.problem = 'Hindi tugma: Gross − Bawas − Tax ≠ Net';
-      else if (seen[e.key] === 'ledger') e.problem = 'Na-record na dati ang linyang ito';
-      else if (seen[e.key]) e.problem = 'Doble sa upload na ito';
-      else if (!cands.length) e.problem = 'Walang SOA na nagtatapos sa ' + l.invoice.replace('A','');
-      else if (!e.soa) e.problem = 'Higit sa isang SOA ang tugma — pumili';
+      if (!s.checkNo) e.problem = 'Enter the Check Number';
+      else if (!/^\d{4}-\d\d-\d\d$/.test(s.checkDate)) e.problem = 'Enter the check date';
+      else if (!/^\d{3}A?$/.test(l.invoice)) e.problem = 'Enter the InvoiceNo (e.g. 394 or 394A)';
+      else if (!slipLineOk(l)) e.problem = 'Mismatch: Gross − Deduction − Tax ≠ Net';
+      else if (seen[e.key] === 'ledger') e.problem = 'This line was already recorded';
+      else if (seen[e.key]) e.problem = 'Duplicate in this upload';
+      else if (!cands.length) e.problem = 'No SOA ending in ' + l.invoice.replace('A','');
+      else if (!e.soa) e.problem = 'More than one SOA matches — choose one';
       if (!e.problem) seen[e.key] = 'upload';
       rows.push(e);
     });
@@ -2178,7 +2178,7 @@ function setLine(si, li, field, value) {
   if (field === 'invoice') { l.invoice = value.replace(/\s/g, '').toUpperCase(); delete l.soaNum; }
   else if (field === 'soaNum') l.soaNum = value;
   else l[field] = Math.abs(cents(value));
-  // Panatilihing tugma ang Vatable + Input Tax sa Gross
+  // Keep Vatable + Input Tax equal to Gross
   if ((field === 'gross' || field === 'wht') && !near(l.vatable + l.inputTax, l.gross)) {
     l.vatable = Math.min(l.gross, l.wht * 50); l.inputTax = l.gross - l.vatable;
   }
@@ -2203,20 +2203,20 @@ function renderPayReview() {
     var sum = s.lines.reduce(function(a,l){ return a + l.net; }, 0);
     var sumOk = s.amount && near(sum, s.amount);
     return '<div class="card-title" style="margin:6px 0 8px">' + esc(s.name) + (s.engine ? ' · ' + s.engine : '')
-      + (s.url ? ' · <a href="' + s.url + '" target="_blank" style="color:var(--blue)">tingnan ang picture</a>' : '') + '</div>'
+      + (s.url ? ' · <a href="' + s.url + '" target="_blank" style="color:var(--blue)">view photo</a>' : '') + '</div>'
       + '<div class="pay-grid3">'
       + inp('Check No.', s.checkNo, 'setSlip(' + si + ",'checkNo',this.value)")
-      + inp('Petsa', s.checkDate, 'setSlip(' + si + ",'checkDate',this.value)", 'date')
-      + inp('Halaga ng tseke', amt(s.amount), 'setSlip(' + si + ",'amount',this.value)", 'number')
+      + inp('Date', s.checkDate, 'setSlip(' + si + ",'checkDate',this.value)", 'date')
+      + inp('Check Amount', amt(s.amount), 'setSlip(' + si + ",'amount',this.value)", 'number')
       + '</div>'
       + ev.rows.filter(function(e){ return e.si === si; }).map(function(e) {
           var l = e.line, a = si + ',' + e.li;
           var cls = e.problem ? 'bad' : e.skipped ? 'skip' : l.unsure ? 'warn' : 'good';
           var msg = e.problem ? '✖ ' + esc(e.problem)
-                  : e.skipped ? '⏸ Lalaktawan: may record na ang SOA (tingnan sa ibaba)'
-                  : (l.unsure ? '⚠ I-check ang InvoiceNo sa picture · ' : '✔ ') + 'SOA ' + esc(e.soa.soaNum);
+                  : e.skipped ? '⏸ Will be skipped: this SOA already has a record (see below)'
+                  : (l.unsure ? '⚠ Check the InvoiceNo on the photo · ' : '✔ ') + 'SOA ' + esc(e.soa.soaNum);
           var pick = e.cands.length > 1
-            ? '<select class="fi" style="margin-top:6px" onchange="setLine(' + a + ",'soaNum',this.value)\"><option value=\"\">— pumili ng SOA —</option>"
+            ? '<select class="fi" style="margin-top:6px" onchange="setLine(' + a + ",'soaNum',this.value)\"><option value=\"\">— choose SOA —</option>"
               + e.cands.map(function(c){ return '<option value="' + esc(c.soaNum) + '"' + (e.soa === c ? ' selected' : '') + '>' + esc(c.soaNum) + ' · ' + formatCurrency(c.grandTotal) + '</option>'; }).join('')
               + '</select>' : '';
           return '<div class="pay-line ' + cls + '"><div class="pay-grid3">'
@@ -2224,42 +2224,42 @@ function renderPayReview() {
             + inp('Gross', amt(l.gross), 'setLine(' + a + ",'gross',this.value)", 'number')
             + inp('Net', amt(l.net), 'setLine(' + a + ",'net',this.value)", 'number')
             + inp('Tax (WHT)', amt(l.wht), 'setLine(' + a + ",'wht',this.value)", 'number')
-            + inp('Iba pang bawas', amt(l.deduction), 'setLine(' + a + ",'deduction',this.value)", 'number')
-            + '<button class="pay-del" onclick="delLine(' + a + ')">✕ alisin</button>'
+            + inp('Other Deduction', amt(l.deduction), 'setLine(' + a + ",'deduction',this.value)", 'number')
+            + '<button class="pay-del" onclick="delLine(' + a + ')">✕ remove</button>'
             + '</div><div class="pay-msg">' + msg + '</div>' + pick + '</div>';
         }).join('')
       + '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:16px">'
-      + '<button class="icon-btn" onclick="addLine(' + si + ')">+ linya</button>'
+      + '<button class="icon-btn" onclick="addLine(' + si + ')">+ line</button>'
       + '<span style="font-size:11px;font-weight:700;text-align:right;color:' + (sumOk ? 'var(--green)' : 'var(--red)') + '">'
-      + (sumOk ? '✔ Kabuuang Net ' + money(sum) + ' = tseke'
-               : '⚠ Kabuuang Net ' + money(sum) + (s.amount ? ' ≠ tseke ' + money(s.amount) : ' (ilagay ang halaga ng tseke)'))
+      + (sumOk ? '✔ Total Net ' + money(sum) + ' = check'
+               : '⚠ Total Net ' + money(sum) + (s.amount ? ' ≠ check ' + money(s.amount) : ' (enter the check amount)'))
       + '</span></div>';
   }).join('');
 
   if (ev.groups.length) {
-    html += '<div class="card-title">Resulta sa bawat SOA</div>' + ev.groups.map(function(g) {
+    html += '<div class="card-title">Result per SOA</div>' + ev.groups.map(function(g) {
       var st = SOA_STATE[g.state], num = g.soa.soaNum;
       var invs = g.lines.map(function(e){ return e.line.invoice; }).join(' + ');
       var manual = g.manual
-        ? '<div class="pay-msg" style="color:var(--orange)">May record na ito dati (Net ' + formatCurrency(g.soa.amtReceived) + ', bawas ' + formatCurrency(g.soa.deductions) + ', ' + esc(g.soa.status) + ').</div>'
+        ? '<div class="pay-msg" style="color:var(--orange)">Existing record (Net ' + formatCurrency(g.soa.amtReceived) + ', deductions ' + formatCurrency(g.soa.deductions) + ', ' + esc(g.soa.status) + ').</div>'
           + '<select class="fi pay-mode" data-soa="' + esc(num) + '" onchange="setManualMode(this.dataset.soa,this.value)">'
-          + [['skip','Laktawan (huwag galawin)'],['replace','Palitan ng nasa slip'],['add','Idagdag sa dati']].map(function(o){
+          + [['skip','Skip (leave as is)'],['replace','Replace with slip values'],['add','Add to existing']].map(function(o){
               return '<option value="' + o[0] + '"' + (g.mode === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('')
           + '</select>' : '';
       return '<div class="pay-hist"><div style="display:flex;justify-content:space-between;gap:8px"><b>SOA ' + esc(num) + '</b>'
-        + (g.mode === 'skip' ? '<span class="soa-status-badge pending">Nilaktawan</span>'
+        + (g.mode === 'skip' ? '<span class="soa-status-badge pending">Skipped</span>'
             : '<span class="soa-status-badge ' + st.cls + '">' + st.label + (g.state === 'paid' ? '' : ' ' + money(Math.abs(g.diff))) + '</span>') + '</div>'
         + '<div>Invoice ' + esc(invs) + ' · SOA ' + formatCurrency(g.soa.grandTotal) + '</div>'
-        + (g.mode === 'skip' ? '' : '<div>Net ' + money(g.net) + ' + bawas ' + money(g.ded) + ' = ' + money(g.net + g.ded) + '</div>')
+        + (g.mode === 'skip' ? '' : '<div>Net ' + money(g.net) + ' + deductions ' + money(g.ded) + ' = ' + money(g.net + g.ded) + '</div>')
         + manual + '</div>';
     }).join('');
   }
 
   var blocked = ev.rows.filter(function(e){ return e.problem; }).length;
-  html += '<div style="font-size:11px;color:var(--text2);margin:10px 0">' + ev.save.length + ' linya ang ise-save'
-    + (blocked ? ' · <b style="color:var(--red)">' + blocked + ' may problema (hindi isasama)</b>' : '') + '</div>'
+  html += '<div style="font-size:11px;color:var(--text2);margin:10px 0">' + ev.save.length + ' line(s) will be saved'
+    + (blocked ? ' · <b style="color:var(--red)">' + blocked + ' with problems (excluded)</b>' : '') + '</div>'
     + '<div class="btn-row"><button class="btn btn-ghost" onclick="closePayReview()">Cancel</button>'
-    + '<button class="btn btn-green" id="pay-save" onclick="confirmPayments()"' + (ev.save.length ? '' : ' disabled style="opacity:.45"') + '>Save bayad</button></div>';
+    + '<button class="btn btn-green" id="pay-save" onclick="confirmPayments()"' + (ev.save.length ? '' : ' disabled style="opacity:.45"') + '>Save Payment</button></div>';
   body.innerHTML = html;
   scroller.scrollTop = top;
 }
@@ -2270,11 +2270,11 @@ function confirmPayments() {
   var blocked = ev.rows.filter(function(e){ return e.problem; }).length;
   var mismatch = paySlips.filter(function(s){ return !near(s.lines.reduce(function(a,l){ return a + l.net; }, 0), s.amount); });
   var total = ev.save.reduce(function(a,e){ return a + e.line.net; }, 0);
-  document.getElementById('confirm-title').textContent = 'I-save ang bayad?';
-  document.getElementById('confirm-msg').innerHTML = ev.save.length + ' linya · Net ' + money(total)
-    + (blocked ? '<br><b style="color:var(--red)">' + blocked + ' linya ang HINDI isasama.</b>' : '')
-    + (mismatch.length ? '<br><b style="color:var(--red)">' + mismatch.length + ' slip ang hindi tugma sa halaga ng tseke.</b>' : '')
-    + '<br>Siguraduhing tugma sa picture ang mga InvoiceNo.';
+  document.getElementById('confirm-title').textContent = 'Save payment?';
+  document.getElementById('confirm-msg').innerHTML = ev.save.length + ' line(s) · Net ' + money(total)
+    + (blocked ? '<br><b style="color:var(--red)">' + blocked + ' line(s) will NOT be included.</b>' : '')
+    + (mismatch.length ? '<br><b style="color:var(--red)">' + mismatch.length + ' slip(s) do not match the check amount.</b>' : '')
+    + '<br>Make sure the InvoiceNos match the photo.';
   var ok = document.getElementById('confirm-ok');
   ok.textContent = 'Save';
   ok.onclick = savePayments;
@@ -2297,11 +2297,11 @@ function savePayments() {
   closeConfirm();
   if (paySaving) return;
   paySaving = true;
-  showSaving('Sine-save ang bayad...');
+  showSaving('Saving payment...');
   var shown = evaluatePay(paySlips, allSOAs, soaPayments).save.map(function(e){ return e.key; }).join();
   var stale = false, count = 0;
 
-  // Basahin ulit bago sumulat (baka may nag-update sa ibang device)
+  // Re-read before writing (another device may have updated the sheet)
   fetchSoaAndPayments().then(function(d) {
     var ev = evaluatePay(paySlips, d.soas, d.pays);
     allSOAs = d.soas; soaPayments = d.pays;
@@ -2333,16 +2333,16 @@ function savePayments() {
     var ready = d.paySheetMissing
       ? sheetsPost(':batchUpdate', { requests:[{ addSheet:{ properties:{ title:TAB_PAY, gridProperties:{ rowCount:5000, columnCount:13 } } } }] })
       : Promise.resolve();
-    // Isang request lang: sabay na papasok ang ledger at SOA Masters, o wala
+    // Single request: ledger and SOA Masters are written together or not at all
     return ready.then(function(){ return sheetsPost('/values:batchUpdate', { valueInputOption:'USER_ENTERED', data:data }); });
   }).then(function() {
     hideSaving(); paySaving = false;
-    if (stale) { renderPayReview(); renderSOAMonitor(); showToast('⚠️ May nagbago sa sheet — i-review ulit'); return; }
+    if (stale) { renderPayReview(); renderSOAMonitor(); showToast('⚠️ The sheet changed — please review again'); return; }
     closePayReview();
-    showToast('✅ ' + count + ' linya ng bayad ang na-save');
+    showToast('✅ ' + count + ' payment line(s) saved');
     loadSOAData();
   }).catch(function(err) {
-    hideSaving(); paySaving = false; showToast('❌ Hindi na-save: ' + err.message); console.error(err);
+    hideSaving(); paySaving = false; showToast('❌ Not saved: ' + err.message); console.error(err);
   });
 }
 
