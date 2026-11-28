@@ -686,7 +686,7 @@ body.dark .topbar{box-shadow:0 3px 10px rgba(0,0,0,0.3)}
     </div>
     <div class="summary-section">
       <div class="summary-label">COMMENTS</div>
-      <textarea id="payroll-comments" style="width:100%;background:var(--bg);border:none;border-radius:12px;box-shadow:var(--neu-in);padding:12px 14px;font-size:13px;color:var(--text);font-family:Inter,sans-serif;outline:none;resize:none;min-height:80px;margin-top:8px" placeholder="2-Man Team dates, e.g. Apr 1, 3, 7, 12..."></textarea>
+      <textarea id="payroll-comments" style="width:100%;background:var(--bg);border:none;border-radius:12px;box-shadow:var(--neu-in);padding:12px 14px;font-size:13px;color:var(--text);font-family:Inter,sans-serif;outline:none;resize:none;min-height:80px;margin-top:8px" placeholder="2-Man Team dates, savings withdrawal, notes..."></textarea>
     </div>
     <div class="modal-actions">
       <button class="btn btn-secondary" onclick="closePayrollResultModal()">Close</button>
@@ -1483,7 +1483,9 @@ function buildPayrollData(empName, ctx, period, startDate, endDate){
   const totalAdv=existingAdv+periodAdv;
   const plans=buildPlansForPeriod(empName,`${startDate} to ${endDate}`,endDate);
 
-  return { name:empName, period:`${startDate} to ${endDate}`, position, attYes, attMeals, attNo, twoManDays:twoMan, twoManDates:twoManComment,
+  const payComment = withWithdrawalNote(twoManComment, latestWithdrawal(histRows));
+
+  return { name:empName, period:`${startDate} to ${endDate}`, position, attYes, attMeals, attNo, twoManDays:twoMan, twoManDates:payComment,
     periodAdv, existingAdv, totalAdv, empSSS, empPagibig, empPhilHealth, totalContrib, pedroexSSS, pedroexPagibig, pedroexPhilHealth,
     basePay, twoManPay, mealPay, grossPay, savingsPlan, isOverridden:false, autoAtt:{attYes,attMeals,attNo,twoManDays:twoMan}, plans,
     holdItems, keepW:['','',''] };
@@ -1742,8 +1744,7 @@ async function loadHistory() {
       if (ytd) html += buildYTDCard(empF, ytd);
     }
     html += rows.map(r => {
-      const rowData = JSON.stringify(r).replace(/'/g,"\\'");
-      return `<div style="background:var(--bg);border-radius:14px;box-shadow:var(--neu-out);padding:14px 16px;margin-bottom:10px;cursor:pointer" onclick='showHistoryDetail(${JSON.stringify(r)})'><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><div style="font-size:14px;font-weight:700;color:var(--text)">${r[1]||'—'}</div><div style="font-size:16px;font-weight:700;color:var(--red)">₱${parseFloat(r[27]||0).toFixed(2)}</div></div><div style="font-size:11px;color:var(--text2);margin-bottom:6px">${r[2]||'—'}</div><div style="display:flex;gap:12px"><span style="font-size:11px;color:var(--text3)">Gross: <b style="color:var(--text)">₱${parseFloat(r[25]||0).toFixed(2)}</b></span><span style="font-size:11px;color:var(--text3)">Deductions: <b style="color:var(--text)">₱${parseFloat(r[15]||0).toFixed(2)}</b></span></div></div>`;
+      return `<div style="background:var(--bg);border-radius:14px;box-shadow:var(--neu-out);padding:14px 16px;margin-bottom:10px;cursor:pointer" onclick='showHistoryDetail(${rowAttr(r)})'><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><div style="font-size:14px;font-weight:700;color:var(--text)">${r[1]||'—'}</div><div style="font-size:16px;font-weight:700;color:var(--red)">₱${parseFloat(r[27]||0).toFixed(2)}</div></div><div style="font-size:11px;color:var(--text2);margin-bottom:6px">${r[2]||'—'}</div><div style="display:flex;gap:12px"><span style="font-size:11px;color:var(--text3)">Gross: <b style="color:var(--text)">₱${parseFloat(r[25]||0).toFixed(2)}</b></span><span style="font-size:11px;color:var(--text3)">Deductions: <b style="color:var(--text)">₱${parseFloat(r[15]||0).toFixed(2)}</b></span></div></div>`;
     }).join('');
     document.getElementById('history-list').innerHTML = html;
   } catch(err) { document.getElementById('history-loading').style.display='none'; showToast('❌ Failed to load history.'); }
@@ -1804,6 +1805,9 @@ function buildYTDCard(name, ytd) {
   </div>`;
 }
 
+// JSON inside a single-quoted HTML attribute
+function rowAttr(r) { return JSON.stringify(r).replace(/&/g,'&amp;').replace(/'/g,'&#39;'); }
+
 function showHistoryDetail(r) {
   const attYes=parseInt(r[29]||0), attMeals=parseInt(r[30]||0), attNo=parseInt(r[31]||0);
   const baseDays=attYes+attNo, mealDays=attYes+attMeals;
@@ -1828,7 +1832,9 @@ function showHistoryDetail(r) {
     const bal = p ? Math.max(0, r2(p.total - (planPaid[e.id]||0))) : null;
     return row(escHtml(p ? p.reason : 'Plan '+e.id), fmtP(e.amount), bal===null ? '' : 'Balance now '+peso(bal));
   }).join(''));
-  html += sec('2-MAN TEAM', row('2-Man Team Days',r[17]||'0')+row('2-Man Team Dates',r[28]||'—'));
+  html += sec('2-MAN TEAM', row('2-Man Team Days',r[17]||'0'));
+  const shownComment = withWithdrawalNote(r[28], latestWithdrawal([r]));   // also covers withdrawals recorded before this update
+  html += sec('COMMENTS', `<div style="font-size:13px;font-weight:600;color:var(--text);line-height:1.7;white-space:pre-line;overflow-wrap:anywhere">${escHtml(shownComment||'—')}</div>`);
   html += sec('SAVINGS WITHDRAWALS', row('Withdrawal Dates',r[22]||'—')+row('Withdrawal Amounts',r[23]||'—')+row('Interest Accrued',fmtP(r[24])));
   document.getElementById('hist-detail-body').innerHTML = html;
   window.currentHistoryRow = r;
@@ -1852,7 +1858,7 @@ async function editPayrollHistory() {
   showPayrollResult();
   document.getElementById('manual-deduction').value = savedDed;
   recalcNetPay();
-  document.getElementById('payroll-comments').value  = (currentPayrollData.twoManDates||'').replace(/^\[Manual Attendance Override\]\s*/, '');
+  document.getElementById('payroll-comments').value  = withWithdrawalNote((currentPayrollData.twoManDates||'').replace(/^\[Manual Attendance Override\]\s*/, ''), latestWithdrawal([r]));
   document.querySelector('#payroll-result-modal .modal-actions').innerHTML = `<button class="btn btn-secondary" onclick="closePayrollResultModal()">Cancel</button><button class="btn btn-primary" onclick="updatePayrollHistory()">💾 Update</button>`;
   document.getElementById('history-detail-modal').classList.remove('active');
 }
@@ -2153,10 +2159,19 @@ async function processWithdrawal() {
     // Y (index 24) = interest accrued
     const interestToRecord = emp.hasInterest ? emp.interestAmount.toFixed(2) : (latestRowData[24]||'0');
 
-    // Update W, X, Y on latest row
+    // Update W, X, Y and the comment (AC) on the latest row in a single request
+    const newRow = latestRowData.slice();
+    newRow[22] = newDates; newRow[23] = newAmounts;
+    // latest across ALL of this employee's rows (a back-dated entry must not replace a newer one)
+    const mine = rows.filter((r,i) => (r[1]||'')===emp.name && i+2!==latestRowNum).concat([newRow]);
+    const newComment = withWithdrawalNote(latestRowData[28], latestWithdrawal(mine));
+
     const upd = await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/Payroll%20History!W${latestRowNum}:Y${latestRowNum}?valueInputOption=USER_ENTERED`,
-      { method:'PUT', headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'}, body:JSON.stringify({values:[[newDates,newAmounts,interestToRecord]]}) }
+      `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values:batchUpdate`,
+      { method:'POST', headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'}, body:JSON.stringify({ valueInputOption:'USER_ENTERED', data:[
+        { range:`Payroll History!W${latestRowNum}:Y${latestRowNum}`, values:[[newDates,newAmounts,interestToRecord]] },
+        { range:`Payroll History!AC${latestRowNum}`, values:[[newComment]] }
+      ] }) }
     );
 
     if (upd.ok) {
@@ -2543,7 +2558,7 @@ async function loadEmployeeHistory() {
     const ytd = await calculateYTD(myName);
     let html = ytd ? buildYTDCard(myName, ytd) : '';
     if (!rows.length) html += '<div class="empty-state"><div class="empty-text">No records for this half.</div></div>';
-    html += rows.map(r=>`<div style="background:var(--bg);border-radius:14px;box-shadow:var(--neu-out);padding:14px 16px;margin-bottom:10px;cursor:pointer" onclick='showHistoryDetail(${JSON.stringify(r)})'><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><div style="font-size:13px;font-weight:600;color:var(--text2)">${r[2]||'—'}</div><div style="font-size:16px;font-weight:700;color:var(--red)">₱${parseFloat(r[27]||0).toFixed(2)}</div></div><div style="display:flex;gap:12px"><span style="font-size:11px;color:var(--text3)">Gross: <b style="color:var(--text)">₱${parseFloat(r[25]||0).toFixed(2)}</b></span><span style="font-size:11px;color:var(--text3)">Deductions: <b style="color:var(--text)">₱${parseFloat(r[15]||0).toFixed(2)}</b></span></div></div>`).join('');
+    html += rows.map(r=>`<div style="background:var(--bg);border-radius:14px;box-shadow:var(--neu-out);padding:14px 16px;margin-bottom:10px;cursor:pointer" onclick='showHistoryDetail(${rowAttr(r)})'><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><div style="font-size:13px;font-weight:600;color:var(--text2)">${r[2]||'—'}</div><div style="font-size:16px;font-weight:700;color:var(--red)">₱${parseFloat(r[27]||0).toFixed(2)}</div></div><div style="display:flex;gap:12px"><span style="font-size:11px;color:var(--text3)">Gross: <b style="color:var(--text)">₱${parseFloat(r[25]||0).toFixed(2)}</b></span><span style="font-size:11px;color:var(--text3)">Deductions: <b style="color:var(--text)">₱${parseFloat(r[15]||0).toFixed(2)}</b></span></div></div>`).join('');
     document.getElementById('emp-history-list').innerHTML = html;
   } catch(err) { document.getElementById('emp-history-loading').style.display='none'; showToast('❌ Failed to load history.'); }
 }
@@ -2750,6 +2765,32 @@ function fillMaxAdv(){
     r.ded=r2(v); const el=document.getElementById('bded-'+i); if(el) el.value=v>0?v:''; updateBulkRow(i);
   });
   updateBulkSummary();
+}
+
+// ── Latest savings withdrawal → payroll comment ─────────
+// W (dates) and X (amounts) are comma-separated lists on payroll rows.
+const WD_LINE = /^Latest savings withdrawal:.*$/gm;
+function latestWithdrawal(rows) {
+  let best = null;
+  (rows||[]).forEach(r => {
+    const dates = String(r[22]||'').split(',').map(v=>v.trim()).filter(Boolean);
+    const amts  = String(r[23]||'').split(',').map(v=>parseFloat(v.trim())).filter(v=>!isNaN(v)&&v>0);
+    dates.forEach((date,i) => {
+      if (!(amts[i]>0)) return;
+      const t = new Date(/^\d{4}-\d{2}-\d{2}$/.test(date) ? date+'T00:00:00' : date).getTime() || 0;
+      if (!best || t >= best.t) best = { date, amount:amts[i], t };
+    });
+  });
+  return best;
+}
+// Replaces any older withdrawal line, keeps everything else the admin typed
+function withWithdrawalNote(comment, wd) {
+  const base = String(comment||'');
+  if (!wd) return base;
+  const rest = base.replace(WD_LINE,'').replace(/\n{2,}/g,'\n').trim();
+  const when = wd.t ? formatDate(isoDate(new Date(wd.t))) : wd.date;
+  const line = `Latest savings withdrawal: ${when} – ₱${wd.amount.toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+  return rest ? rest+'\n'+line : line;
 }
 
 // Single row builder — used by Save, Update and Generate-All so the 35 columns can never drift apart
