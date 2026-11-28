@@ -299,6 +299,8 @@ body.dark .deduction-item{border-bottom-color:rgba(255,255,255,0.04)}
 .pay-summary{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
 .pill{font-size:11px;font-weight:700;padding:5px 10px;border-radius:20px;background:var(--bg2);color:var(--text2)}
 .pill.good{background:rgba(22,163,74,0.15);color:var(--green)}
+.pill.warn{background:rgba(245,158,11,0.18);color:var(--orange)}
+.pending-line{font-size:11px;color:var(--text);padding:3px 0}
 .pill.bad{background:rgba(179,37,51,0.15);color:var(--red)}
 .slip-card{background:var(--bg2);border-radius:16px;padding:12px;margin-bottom:14px}
 .slip-head{display:flex;justify-content:space-between;gap:10px}
@@ -1639,9 +1641,17 @@ function parseSoaRows(rows) {
   }).filter(function(r){ return r.soaNum; });
 }
 
+// The sheet may show dates as m/d/yyyy; the app works with yyyy-mm-dd
+function isoDate(v) {
+  var m = String(v || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  return m ? m[3] + '-' + ('0' + m[1]).slice(-2) + '-' + ('0' + m[2]).slice(-2) : String(v || '');
+}
+
+function pendingPays(pays) { return pays.filter(function(p){ return !p.soaNum; }); }
+
 function parsePayRows(rows) {
-  return (rows || []).map(function(r) {
-    return { key:String(r[0] || ''), checkNo:String(r[1] || ''), checkDate:r[2] || '', reference:String(r[3] || ''),
+  return (rows || []).map(function(r, i) {
+    return { rowIndex:i + 2, key:String(r[0] || ''), checkNo:String(r[1] || ''), checkDate:isoDate(r[2]), reference:String(r[3] || ''),
              invoice:String(r[4] || ''), soaNum:String(r[5] || ''), gross:cents(r[6]), vatable:cents(r[7]),
              inputTax:cents(r[8]), deduction:cents(r[9]), wht:cents(r[10]), net:cents(r[11]) };
   }).filter(function(p){ return p.key; });
@@ -1726,7 +1736,26 @@ function parseSoaPeriod(period) {
 
 // ── SOA Coverage Calendar ──
 
-function renderSOAMonitor() { renderOcrMode(); renderSOASummary(); renderSOAChips(); renderSOAList(); }
+function renderSOAMonitor() { renderOcrMode(); renderPending(); renderSOASummary(); renderSOAChips(); renderSOAList(); }
+
+function renderPending() {
+  var el = document.getElementById('soa-pending');
+  if (!el) {
+    el = document.createElement('div'); el.id = 'soa-pending';
+    var anchor = document.getElementById('soa-summary-stats');
+    anchor.parentNode.insertBefore(el, anchor);
+  }
+  var list = pendingPays(soaPayments);
+  if (!list.length) { el.innerHTML = ''; return; }
+  var net = list.reduce(function(a,p){ return a + p.net; }, 0);
+  el.innerHTML = '<div class="link-card" style="margin-bottom:14px">'
+    + '<div class="link-title">⚠ Needs correction: ' + list.length + ' line(s)</div>'
+    + '<div class="link-sub">Net ' + money(net) + ' is saved but not yet counted in any SOA.</div>'
+    + list.map(function(p) {
+        return '<div class="kv pending-line"><span><b>' + esc(p.invoice || '???') + '</b> · Check ' + esc(p.checkNo) + ' · ' + esc(p.checkDate || 'no date') + '</span><b>' + money(p.net) + '</b></div>';
+      }).join('')
+    + '<button class="btn btn-red" id="fix-pending" style="width:100%;margin-top:10px" onclick="openResolve()">Fix now</button></div>';
+}
 
 function renderSOASummary() {
   var gross = 0, net = 0, ded = 0, wht = 0, due = 0, dueCount = 0;
@@ -2069,6 +2098,7 @@ async function readSlipWithVision(file, key) {
 var paySlips = [];     // slips under review (amounts in centavos)
 var payManual = {};    // soaNum -> 'skip' | 'replace' | 'add' (when a manual record already exists)
 var payLinks = {};     // unmatched invoice base -> { from: sent SOA #, to: corrected SOA # }
+var payResolve = null; // set while fixing saved lines: { sheet row -> original ledger record }
 
 var OCR_PASSES = [[3000,30,0.85],[2400,20,0.90],[3000,40,0.88]];
 
@@ -2191,25 +2221,30 @@ function evaluatePay(slips, soas, ledger) {
       e.cands = cands;
       e.soa = cands.length === 1 ? cands[0] : cands.find(function(c){ return c.soaNum === l.soaNum; });
       e.key = s.checkNo + '|' + l.invoice;
-      if (validInvoice && !cands.length && seen[e.key] !== 'ledger') {
+      var prior = ledger.find(function(p){ return p.key === e.key; });
+      e.twin = ledger.find(function(p){ return p.checkNo === s.checkNo && p.invoice !== l.invoice && p.net === l.net && p.gross === l.gross; });
+      if (validInvoice && !cands.length && !prior) {
         // Base and "A" lines are asked about together
         var u = unmatched[base] || (unmatched[base] = { base:base, invoices:[], gross:0 });
         u.invoices.push(l.invoice); u.gross += l.gross;
         if (link) e.soa = soas.find(function(r){ return r.soaNum === link.from; });
       }
       if (!s.checkNo) e.problem = 'Enter the Check Number';
+      else if (validInvoice && seen[e.key] === 'ledger') {
+        e.problem = prior.soaNum ? 'This line was already recorded' : 'Already saved — fix it under Needs correction';
+        e.recorded = true;
+      }
+      else if (validInvoice && seen[e.key]) { e.problem = 'Duplicate in this upload'; e.duplicate = true; }
       else if (!/^\d{4}-\d\d-\d\d$/.test(s.checkDate)) e.problem = 'Enter the check date';
       else if (!validInvoice) e.problem = 'Enter the InvoiceNo (e.g. 394 or 394A)';
       else if (!slipLineOk(l)) e.problem = 'Mismatch: Gross − Deduction − Tax ≠ Net';
-      else if (seen[e.key] === 'ledger') { e.problem = 'This line was already recorded'; e.recorded = true; }
-      else if (seen[e.key]) e.problem = 'Duplicate in this upload';
       else if (!cands.length && !link) { e.problem = 'No SOA match — choose it at the top'; e.needsLink = true; }
       else if (!cands.length) {
         e.problem = linkProblem(link, base, soas, ledger, direct);
         if (e.problem) e.needsLink = true; else if (link.to !== link.from) e.newNum = link.to;
       }
       else if (!e.soa) e.problem = 'More than one SOA matches — choose one';
-      if (!e.problem) seen[e.key] = 'upload';
+      if (s.checkNo && validInvoice && !seen[e.key]) seen[e.key] = 'upload';
       rows.push(e);
     });
   });
@@ -2235,17 +2270,54 @@ function evaluatePay(slips, soas, ledger) {
     return g;
   });
   return { rows:rows, groups:groups, openSoas:openSoas, unmatched:Object.keys(unmatched).map(function(k){ return unmatched[k]; }),
-           save:rows.filter(function(e){ return !e.problem && !e.skipped; }) };
+           save:rows.filter(function(e){ return !e.problem && !e.skipped; }),
+           // Kept in the ledger without an SOA# so they can be fixed later
+           pending:rows.filter(function(e){ return (e.problem || e.skipped) && !e.recorded && !e.duplicate && e.slip.checkNo; }) };
 }
 
-function openPayReview() {
+// While fixing saved lines, those same lines must not count as "already recorded"
+function currentEval(soas, pays) {
+  return evaluatePay(paySlips, soas, payResolve ? pays.filter(function(p){ return !payResolve[p.rowIndex]; }) : pays);
+}
+
+// Sheet rows of saved lines the user removed while fixing
+function removedRows() {
+  if (!payResolve) return [];
+  var kept = {};
+  paySlips.forEach(function(s){ s.lines.forEach(function(l){ kept[l.rowIndex] = true; }); });
+  return Object.keys(payResolve).filter(function(k){ return !kept[k]; });
+}
+
+function openResolve() {
+  showSaving('Loading...');
+  fetchSoaAndPayments().then(function(d) {
+    hideSaving();
+    allSOAs = d.soas; soaPayments = d.pays; renderSOAMonitor();
+    var list = pendingPays(d.pays);
+    if (!list.length) { showToast('Nothing to fix'); return; }
+    var byCheck = {}, resolve = {};
+    list.forEach(function(p) {
+      var k = p.checkNo + '|' + p.checkDate;
+      if (!byCheck[k]) byCheck[k] = { name:'Saved line', checkNo:p.checkNo, checkDate:p.checkDate, reference:p.reference, amount:0, totalNet:0, lines:[] };
+      byCheck[k].lines.push({ rowIndex:p.rowIndex, invoice:p.invoice, gross:p.gross, vatable:p.vatable, inputTax:p.inputTax,
+                              deduction:p.deduction, wht:p.wht, net:p.net });
+      resolve[p.rowIndex] = p;
+    });
+    paySlips = Object.keys(byCheck).map(function(k){ return byCheck[k]; });
+    payManual = {};
+    openPayReview(resolve);
+  }).catch(function(e){ hideSaving(); showToast('❌ ' + e.message); });
+}
+
+function openPayReview(resolve) {
   payLinks = {};
+  payResolve = resolve || null;
   renderPayReview();
   document.getElementById('pay-sheet').classList.add('open');
 }
 function closePayReview() {
   paySlips.forEach(function(s){ if (s.url) URL.revokeObjectURL(s.url); });
-  paySlips = []; document.getElementById('pay-sheet').classList.remove('open');
+  paySlips = []; payResolve = null; document.getElementById('pay-sheet').classList.remove('open');
 }
 
 function setSlip(si, field, value) {
@@ -2296,7 +2368,7 @@ function linkCards(ev) {
     return '<div class="link-card' + (chosen ? ' done' : '') + '" data-base="' + esc(u.base) + '">'
       + '<div class="link-title">❓ Invoice ' + esc(u.invoices.join(' + ')) + ': no matching SOA</div>'
       + '<div class="link-sub">Gross on slip: <b>' + money(u.gross) + '</b>. First check the number on the photo. If it is correct, which sent SOA is it?</div>'
-      + '<select class="fi link-select" onchange="setLink(\'' + u.base + '\', this.value)"><option value="">— not in the list (leave out) —</option>'
+      + '<select class="fi link-select" onchange="setLink(\'' + u.base + '\', this.value)"><option value="">— not in the list (fix later) —</option>'
       + options.map(function(r) {
           var same = near(cents(r.grandTotal), u.gross);
           return '<option value="' + esc(r.soaNum) + '"' + (link && link.from === r.soaNum ? ' selected' : '') + '>'
@@ -2320,7 +2392,7 @@ function slipCard(s, si, ev) {
   var tot = s.lines.reduce(function(t, l){ t.gross += l.gross; t.tax += l.wht; t.other += l.deduction; t.net += l.net; return t; },
                            { gross:0, tax:0, other:0, net:0 });
   var sumOk = s.amount && near(tot.net, s.amount);
-  var headBad = !s.checkNo || !/^\d{4}-\d\d-\d\d$/.test(s.checkDate) || !s.amount;
+  var headBad = !s.checkNo || !/^\d{4}-\d\d-\d\d$/.test(s.checkDate) || (!payResolve && !s.amount);
   if (headBad && s.editHead === undefined) s.editHead = true;
   var date = /^\d{4}-\d\d-\d\d$/.test(s.checkDate)
     ? new Date(s.checkDate + 'T00:00:00').toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric' }) : 'no date';
@@ -2331,6 +2403,7 @@ function slipCard(s, si, ev) {
     var note = e.problem ? '✖ ' + esc(e.problem)
              : e.skipped ? '⏸ Skipped (see result below)'
              : (l.unsure ? '⚠ Check number · ' : '✔ ') + 'SOA ' + esc(e.newNum || e.soa.soaNum);
+    if (e.twin && !e.recorded) { note += ' · ⚠ same amount already saved as ' + esc(e.twin.invoice || '???'); if (cls === 'good') cls = 'warn'; }
     // Auto-expand lines that need fixing; once open they stay open while you type
     if (l.open === undefined && e.problem && !e.needsLink && !e.recorded && !/^Enter the [Cc]heck/.test(e.problem)) l.open = true;
     var pick = e.cands.length > 1
@@ -2357,20 +2430,21 @@ function slipCard(s, si, ev) {
   return '<div class="slip-card">'
     + '<div class="slip-head"><div><div class="slip-title">Check ' + esc(s.checkNo || '???') + '</div>'
     + '<div class="slip-meta">' + esc(date) + (s.engine ? ' · ' + esc(s.engine) : '') + '</div></div>'
-    + '<div style="text-align:right"><div class="slip-amount">' + money(s.amount) + '</div><div class="slip-meta">check amount</div></div></div>'
+    + (payResolve ? '</div>' : '<div style="text-align:right"><div class="slip-amount">' + money(s.amount) + '</div><div class="slip-meta">check amount</div></div></div>')
     + '<div class="slip-links">' + (s.url ? '<a href="' + s.url + '" target="_blank">🖼 View photo</a>' : '')
     + '<button onclick="toggleHead(' + si + ')">✎ Edit check details</button></div>'
     + (s.editHead ? '<div class="pay-grid3">'
         + inp('Check No.', s.checkNo, 'setSlip(' + si + ",'checkNo',this.value)")
         + inp('Date', s.checkDate, 'setSlip(' + si + ",'checkDate',this.value)", 'date')
-        + inp('Check Amount', amt(s.amount), 'setSlip(' + si + ",'amount',this.value)", 'number') + '</div>' : '')
+        + (payResolve ? '' : inp('Check Amount', amt(s.amount), 'setSlip(' + si + ",'amount',this.value)", 'number')) + '</div>' : '')
     + '<div class="slip-row slip-th"><div>Invoice</div><div>Gross</div><div>Tax</div><div>Net</div></div>'
     + rows
     + '<div class="slip-row slip-total"><div>Total</div><div>' + plain(tot.gross) + '</div><div>' + plain(tot.tax + tot.other) + '</div><div>' + plain(tot.net) + '</div></div>'
-    + '<div class="slip-check ' + (sumOk ? 'ok' : 'bad') + '">'
+    + (payResolve ? '' : '<div class="slip-check ' + (sumOk ? 'ok' : 'bad') + '">'
     + (sumOk ? '✔ Total Net matches the check amount'
              : s.amount ? '⚠ Total Net differs from the check by ' + money(Math.abs(tot.net - s.amount)) : '⚠ Enter the check amount')
-    + '</div><div class="slip-links" style="justify-content:space-between"><span class="slip-meta">Tap a line to edit it</span><button onclick="addLine(' + si + ')">+ Add line</button></div></div>';
+    + '</div>') + '<div class="slip-links" style="justify-content:space-between"><span class="slip-meta">Tap a line to edit it</span>'
+    + (payResolve ? '' : '<button onclick="addLine(' + si + ')">+ Add line</button>') + '</div></div>';
 }
 
 function resultCards(ev) {
@@ -2397,41 +2471,47 @@ function resultCards(ev) {
 }
 
 function renderPayReview() {
-  var ev = evaluatePay(paySlips, allSOAs, soaPayments);
+  var ev = currentEval(allSOAs, soaPayments);
   var body = document.getElementById('pay-body');
   var scroller = body.parentNode, top = scroller.scrollTop;
-  var blocked = ev.rows.filter(function(e){ return e.problem; }).length;
-  var skipped = ev.rows.filter(function(e){ return e.skipped; }).length;
+  var lines = ev.rows.length, dropped = lines - ev.save.length - ev.pending.length;
+  var removed = removedRows().length;
   var net = ev.save.reduce(function(a,e){ return a + e.line.net; }, 0);
+  var canSave = ev.save.length || ev.pending.length || removed;
 
   body.innerHTML =
-      '<div class="pay-summary"><span class="pill good">✔ ' + ev.save.length + ' ready</span>'
-    + (blocked ? '<span class="pill bad">✖ ' + blocked + ' need attention</span>' : '')
-    + (skipped ? '<span class="pill">⏸ ' + skipped + ' skipped</span>' : '')
+      (payResolve ? '<div class="link-sub">Fixing saved lines. Anything still unmatched stays under Needs correction.</div>' : '')
+    + '<div class="pay-summary"><span class="pill good">✔ ' + ev.save.length + ' ready</span>'
+    + (ev.pending.length ? '<span class="pill warn">⚠ ' + ev.pending.length + ' to fix later</span>' : '')
+    + (dropped ? '<span class="pill bad">✖ ' + dropped + (payResolve ? ' unchanged' : ' not saved') + '</span>' : '')
     + '<span class="pill">Net ' + money(net) + '</span></div>'
     + linkCards(ev)
     + paySlips.map(function(s, si){ return slipCard(s, si, ev); }).join('')
     + resultCards(ev)
-    + '<div style="font-size:11px;color:var(--text2);margin:10px 0">' + ev.save.length + ' line(s) will be saved'
-    + (blocked ? ' · <b style="color:var(--red)">' + blocked + ' with problems (excluded)</b>' : '') + '</div>'
+    + '<div style="font-size:11px;color:var(--text2);margin:10px 0">' + ev.save.length + ' line(s) will be posted to their SOA'
+    + (ev.pending.length ? ' · <b style="color:var(--orange)">' + ev.pending.length + ' kept under Needs correction (not counted yet)</b>' : '')
+    + (dropped ? ' · <b style="color:var(--red)">' + dropped + (payResolve ? ' left unchanged' : ' not saved') + '</b>' : '')
+    + (removed ? ' · <b style="color:var(--red)">' + removed + ' will be deleted</b>' : '') + '</div>'
     + '<div class="btn-row"><button class="btn btn-ghost" onclick="closePayReview()">Cancel</button>'
-    + '<button class="btn btn-green" id="pay-save" onclick="confirmPayments()"' + (ev.save.length ? '' : ' disabled style="opacity:.45"') + '>Save Payment</button></div>';
+    + '<button class="btn btn-green" id="pay-save" onclick="confirmPayments()"' + (canSave ? '' : ' disabled style="opacity:.45"') + '>Save Payment</button></div>';
   scroller.scrollTop = top;
 }
 
 function confirmPayments() {
-  var ev = evaluatePay(paySlips, allSOAs, soaPayments);
-  if (!ev.save.length) return;
-  var blocked = ev.rows.filter(function(e){ return e.problem; }).length;
-  var mismatch = paySlips.filter(function(s){ return !near(s.lines.reduce(function(a,l){ return a + l.net; }, 0), s.amount); });
+  var ev = currentEval(allSOAs, soaPayments), removed = removedRows().length;
+  if (!ev.save.length && !ev.pending.length && !removed) return;
+  var dropped = ev.rows.length - ev.save.length - ev.pending.length;
+  var mismatch = payResolve ? [] : paySlips.filter(function(s){ return !near(s.lines.reduce(function(a,l){ return a + l.net; }, 0), s.amount); });
   var total = ev.save.reduce(function(a,e){ return a + e.line.net; }, 0);
   var renames = ev.groups.filter(function(g){ return g.newNum && g.mode !== 'skip'; });
   document.getElementById('confirm-title').textContent = 'Save payment?';
-  document.getElementById('confirm-msg').innerHTML = ev.save.length + ' line(s) · Net ' + money(total)
+  document.getElementById('confirm-msg').innerHTML = ev.save.length + ' line(s) posted · Net ' + money(total)
     + renames.map(function(g){ return '<br><b style="color:var(--blue)">Rename SOA ' + esc(g.soa.soaNum) + ' → ' + esc(g.newNum) + '</b>'; }).join('')
-    + (blocked ? '<br><b style="color:var(--red)">' + blocked + ' line(s) will NOT be included.</b>' : '')
+    + (ev.pending.length ? '<br><b style="color:var(--orange)">' + ev.pending.length + ' line(s) kept for correction.</b>' : '')
+    + (dropped && !payResolve ? '<br><b style="color:var(--red)">' + dropped + ' line(s) will NOT be saved.</b>' : '')
+    + (removed ? '<br><b style="color:var(--red)">' + removed + ' saved line(s) will be DELETED.</b>' : '')
     + (mismatch.length ? '<br><b style="color:var(--red)">' + mismatch.length + ' slip(s) do not match the check amount.</b>' : '')
-    + '<br>Make sure the InvoiceNos match the photo.';
+    + (payResolve ? '' : '<br>Keep the photo. It is not stored in the sheet.');
   var ok = document.getElementById('confirm-ok');
   ok.textContent = 'Save';
   ok.onclick = savePayments;
@@ -2455,26 +2535,47 @@ function savePayments() {
   if (paySaving) return;
   paySaving = true;
   showSaving('Saving payment...');
-  var signature = function(ev){ return ev.save.map(function(e){ return e.key + '>' + e.soa.soaNum + '>' + e.newNum; }).join(); };
-  var shown = signature(evaluatePay(paySlips, allSOAs, soaPayments));
-  var stale = false, count = 0;
+  var signature = function(ev){
+    return ev.save.map(function(e){ return e.key + '>' + e.soa.soaNum + '>' + e.newNum; }).join()
+      + '/' + ev.pending.map(function(e){ return e.key; }).join();
+  };
+  var shown = signature(currentEval(allSOAs, soaPayments));
+  var stale = false, count = 0, kept = 0;
 
   // Re-read before writing (another device may have updated the sheet)
   Promise.all([ fetchSoaAndPayments(), apiGet(TAB_BILLING_STMT + '!D2:D') ]).then(function(res) {
     var d = res[0], billing = res[1];
     if (billing.error && billing.error.code !== 400) throw new Error(billing.error.message || 'Cannot read Billing Statement');
-    var ev = evaluatePay(paySlips, d.soas, d.pays);
+    var ev = currentEval(d.soas, d.pays);
     allSOAs = d.soas; soaPayments = d.pays;
-    if (signature(ev) !== shown) { stale = true; return; }
+    // Saved lines being fixed must still be where they were, and still without an SOA
+    var moved = payResolve && Object.keys(payResolve).some(function(k) {
+      return !d.pays.some(function(p){ return String(p.rowIndex) === k && !p.soaNum && p.key === payResolve[k].key; });
+    });
+    if (moved || signature(ev) !== shown) { stale = moved ? 'moved' : true; return; }
 
     var data = [], now = fmtDate(new Date()), rowNo = d.payRowCount + 2;
     if (!d.payRowCount) data.push({ range:"'" + TAB_PAY + "'!A1:M1", values:[PAY_HEADER] });
-    var ledgerRows = ev.save.map(function(e) {
+    function ledgerRow(e, soaNum) {
       var l = e.line, s = e.slip;
-      return [e.key, s.checkNo, s.checkDate, s.reference || '', l.invoice, e.newNum || e.soa.soaNum, l.gross/100, l.vatable/100,
+      return [e.key, s.checkNo, s.checkDate, s.reference || '', l.invoice, soaNum, l.gross/100, l.vatable/100,
               l.inputTax/100, l.deduction/100, l.wht/100, l.net/100, now];
-    });
-    data.push({ range:"'" + TAB_PAY + "'!A" + rowNo + ':M' + (rowNo + ledgerRows.length - 1), values:ledgerRows });
+    }
+    var entries = ev.save.map(function(e){ return { e:e, soaNum:e.newNum || e.soa.soaNum }; })
+      .concat(ev.pending.map(function(e){ return { e:e, soaNum:'' }; }));
+    if (payResolve) {
+      // Update the same rows; clear the ones the user removed
+      entries.forEach(function(x) {
+        var n = x.e.line.rowIndex;
+        data.push({ range:"'" + TAB_PAY + "'!A" + n + ':M' + n, values:[ledgerRow(x.e, x.soaNum)] });
+      });
+      removedRows().forEach(function(n) {
+        data.push({ range:"'" + TAB_PAY + "'!A" + n + ':M' + n, values:[PAY_HEADER.map(function(){ return ''; })] });
+      });
+    } else if (entries.length) {
+      data.push({ range:"'" + TAB_PAY + "'!A" + rowNo + ':M' + (rowNo + entries.length - 1),
+                  values:entries.map(function(x){ return ledgerRow(x.e, x.soaNum); }) });
+    }
 
     ev.groups.forEach(function(g) {
       if (g.mode === 'skip') return;
@@ -2498,7 +2599,7 @@ function savePayments() {
         });
       }
     });
-    count = ledgerRows.length;
+    count = ev.save.length; kept = ev.pending.length;
 
     var ready = d.paySheetMissing
       ? sheetsPost(':batchUpdate', { requests:[{ addSheet:{ properties:{ title:TAB_PAY, gridProperties:{ rowCount:5000, columnCount:13 } } } }] })
@@ -2507,9 +2608,10 @@ function savePayments() {
     return ready.then(function(){ return sheetsPost('/values:batchUpdate', { valueInputOption:'USER_ENTERED', data:data }); });
   }).then(function() {
     hideSaving(); paySaving = false;
+    if (stale === 'moved') { closePayReview(); renderSOAMonitor(); showToast('⚠️ The sheet changed — open Needs correction again'); return; }
     if (stale) { renderPayReview(); renderSOAMonitor(); showToast('⚠️ The sheet changed — please review again'); return; }
     closePayReview();
-    showToast('✅ ' + count + ' payment line(s) saved');
+    showToast('✅ ' + count + ' line(s) posted' + (kept ? ' · ' + kept + ' to fix later' : ''));
     loadSOAData();
   }).catch(function(err) {
     hideSaving(); paySaving = false; showToast('❌ Not saved: ' + err.message); console.error(err);
