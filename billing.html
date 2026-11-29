@@ -237,6 +237,7 @@ body.dark .deduction-item{border-bottom-color:rgba(255,255,255,0.04)}
 .sn{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:15px;font-weight:700;letter-spacing:.4px;color:var(--text);cursor:pointer;white-space:nowrap}
 .sn-d{color:var(--text3);font-weight:500}
 .sn.bad{color:var(--red)}
+.rv-billed{font-size:11px;color:var(--blue)}
 .sn mark{background:rgba(179,37,51,.2);color:var(--red);border-radius:3px;padding:0 1px}
 .rv-sec{margin:18px 0 8px;font-size:11px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase}
 .rv-card{background:var(--bg);border-radius:16px;box-shadow:var(--neu-out);padding:14px 16px;margin-bottom:10px;border-left:4px solid var(--red)}
@@ -668,7 +669,9 @@ function loadBillingContext() {
       if (x && x.error && x.error.code !== 400) throw new Error(x.error.message || 'Cannot read Billing Statement / SOA Masters');
     });
     var billedNums = {}, existingSoaNums = {};
-    (res[0].values || []).forEach(function(r) { var n = String(r[2] == null ? '' : r[2]).trim(); if (n) billedNums[n] = true; });
+    (res[0].values || []).forEach(function(r) { var n = String(r[2] == null ? '' : r[2]).trim();
+      if (n) (billedNums[n] = billedNums[n] || []).push({ soaNum:String(r[3] || '').trim(), truck:String(r[4] || '').trim() });
+    });
     (res[1].values || []).forEach(function(r) { var n = String(r[0] == null ? '' : r[0]).trim(); if (n) existingSoaNums[n] = true; });
     return { billedNums: billedNums, existingSoaNums: existingSoaNums };
   });
@@ -1234,6 +1237,36 @@ document.addEventListener('click', function(e) {
   if (n && navigator.clipboard) navigator.clipboard.writeText(n).then(function(){ showToast('📋 Kinopya: ' + n); }).catch(function(){});
 });
 
+// Which SOA(s) in Billing Statement already contain this shipment #
+function billedSoas(r) {
+  return (billCtx.billedNums[r.num] || []).map(function(b){ return b.soaNum || '(no SOA #)'; });
+}
+function billedInHtml(r) {
+  var entries = billCtx.billedNums[r.num] || [];
+  if (!entries.length) return '<div class="rv-billed">Marked Billed in Trips, but not found in Billing Statement</div>';
+  var soas = billedSoas(r);
+  var other = entries.filter(function(b){ return b.truck && b.truck !== r.soaRow.truck; })[0];
+  return '<div class="rv-billed">Billed in SOA <b>' + esc(soas.join(', ')) + '</b></div>'
+    + (entries.length > 1 ? '<div class="rv-note">⚠️ This # appears ' + entries.length + ' times in Billing Statement — check for double billing.</div>' : '')
+    + (other ? '<div class="rv-note">⚠️ It was billed under truck ' + esc(other.truck) + ', not ' + esc(r.soaRow.truck) + '.</div>' : '');
+}
+// Per file: how many already-billed rows belong to each SOA
+function billedSummaryHtml(pf) {
+  var count = {}, total = 0;
+  matchResults.forEach(function(r) {
+    if (r.fileName !== pf.fileName || r.status !== 'billed') return;
+    total++;
+    var key = billedSoas(r)[0] || 'not in Billing Statement';
+    count[key] = (count[key] || 0) + 1;
+  });
+  if (!total) return '';
+  return '<div class="rv-note info">🔵 ' + total + ' of ' + pf.shipments.length + ' row(s) already billed:<br>'
+    + Object.keys(count).sort().map(function(k) {
+        return (k === 'not in Billing Statement' ? 'Not in Billing Statement' : 'SOA <b>' + esc(k) + '</b>' + (k === pf.soaNum ? ' (same SOA # as this file)' : ''))
+          + ': ' + count[k] + ' row(s)';
+      }).join('<br>') + '</div>';
+}
+
 function renderFileChecks() {
   var html = '';
   parseErrors.forEach(function(e) {
@@ -1252,6 +1285,7 @@ function renderFileChecks() {
       + '<div class="rv-chk"><span>Total rate × 1.12 ' + (pf.sumExtra ? '(incl. toll/demurrage)' : '') + '</span><span>' + formatCurrency(expected) + '</span></div>'
       + '<div class="rv-chk"><span>Grand Total on SOA</span><span class="' + (totOk ? 'good' : 'caution') + '">' + formatCurrency(pf.grandTotal) + (totOk ? ' ✓' : ' ⚠ mismatch') + '</span></div>'
       + (billCtx.existingSoaNums[pf.soaNum] ? '<div class="rv-note info">ℹ️ This SOA is already in SOA Masters — it will not be duplicated.</div>' : '')
+      + billedSummaryHtml(pf)
       + '</div>';
     if (pf.skipped.length) {
       html += '<div class="rv-note" style="margin-top:8px">⚠️ ' + pf.skipped.length + ' row(s) were NOT read (cannot be billed):<br>'
@@ -1341,6 +1375,7 @@ function renderReview() {
     var r = R[i];
     return '<div class="rv-row"><span style="width:46px;color:var(--text2)">' + esc(fmtDay(r.soaRow.date)) + '</span><span class="badge">' + esc(r.soaRow.truck) + '</span>'
       + fmtShip(r.finalNum || r.num) + '<span class="rv-sub">' + esc(r.soaRow.dest || '') + (r.soaRow.rate ? ' · ' + formatCurrency(r.soaRow.rate) : '') + (r.deliveryDate ? ' · deliv ' + esc(fmtDay(r.deliveryDate)) : '') + '</span>'
+      + (r.status === 'billed' ? '<div style="width:100%">' + billedInHtml(r) + '</div>' : '')
       + (r.flags.length ? '<div style="width:100%">' + flagsHtml(r) + '</div>' : '') + (decisions[r.key] ? '<div style="width:100%">' + undoHtml(i, r) + '</div>' : '') + '</div>';
   }
   document.getElementById('review-ok').innerHTML = ok.length
