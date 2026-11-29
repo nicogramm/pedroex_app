@@ -328,6 +328,24 @@ body.dark .deduction-item{border-bottom-color:rgba(255,255,255,0.04)}
 .slip-check{font-size:11px;font-weight:700;margin-top:6px}
 .slip-check.ok{color:var(--green)}
 .slip-check.bad{color:var(--red)}
+.tab-btn{padding-left:4px;padding-right:4px}
+.rep-counts{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:8px}
+.rep-count{border:2px solid transparent;border-radius:14px;background:var(--bg2);padding:10px 2px;cursor:pointer;font-family:Inter,sans-serif}
+.rep-count b{display:block;font-size:20px}
+.rep-count span{font-size:10px;font-weight:700;color:var(--text2);text-transform:uppercase}
+.rep-count.paid b{color:var(--green)}
+.rep-count.short b{color:var(--orange)}
+.rep-count.over b{color:var(--purple)}
+.rep-count.unpaid b{color:var(--blue)}
+.rep-count.active{border-color:currentColor;color:var(--text)}
+.rep-kv{font-size:13px;color:var(--text);padding:4px 0}
+.rep-kv.strong{border-bottom:2px solid var(--text3);padding-bottom:8px;margin-bottom:4px;font-size:15px}
+.rep-item{cursor:pointer}
+.rep-num{font-size:12px;font-weight:700;color:var(--text);margin-bottom:2px}
+.slip-line.over{border-left-color:var(--purple)}
+.slip-line.over .slip-note{color:var(--purple)}
+.rep-detail{margin-top:8px;font-size:11px;color:var(--text2);line-height:1.6}
+.rep-line{border-top:1px solid var(--bg2);padding-top:4px;margin-top:4px}
 .kv{display:flex;justify-content:space-between;align-items:center;gap:8px}
 </style>
 </head>
@@ -347,6 +365,7 @@ body.dark .deduction-item{border-bottom-color:rgba(255,255,255,0.04)}
     <button class="tab-btn active" id="tab-upload-btn" onclick="switchTab('upload')">📤 Upload SOA</button>
     <button class="tab-btn" id="tab-calendar-btn" onclick="switchTab('calendar')">📅 Trips & Billing</button>
     <button class="tab-btn" id="tab-soa-btn" onclick="switchTab('soa')">💰 SOA Monitor</button>
+    <button class="tab-btn" id="tab-report-btn" onclick="switchTab('report')">📊 Summary</button>
   </div>
 
   <div class="page-wrap" id="page-wrap">
@@ -467,6 +486,16 @@ body.dark .deduction-item{border-bottom-color:rgba(255,255,255,0.04)}
 
     </div><!-- end tab-soa -->
 
+    <!-- ══════════════════════════════ TAB 4: YEARLY SUMMARY ══════════════════════════════ -->
+    <div id="tab-report" style="display:none">
+      <div id="rep-head"></div>
+      <div style="display:flex;gap:8px;margin-bottom:12px">
+        <input class="fi" id="rep-search" placeholder="Search SOA # or check #" oninput="renderReportList()">
+        <button class="icon-btn" onclick="loadSOAData()">↻</button>
+      </div>
+      <div id="rep-list"><div class="loading-wrap"><div class="spinner"></div>&nbsp;Loading SOAs...</div></div>
+    </div><!-- end tab-report -->
+
 
   </div><!-- end page-wrap -->
 
@@ -578,12 +607,12 @@ var currentSOA  = null;
 
 // ═══ TAB SWITCHING ════════════════════════════════════
 function switchTab(tab) {
-  ['upload','calendar','soa'].forEach(function(t) {
+  ['upload','calendar','soa','report'].forEach(function(t) {
     document.getElementById('tab-'+t).style.display      = t===tab ? '' : 'none';
     document.getElementById('tab-'+t+'-btn').classList.toggle('active', t===tab);
   });
   if (tab === 'calendar') { renderCalStats(); renderBillingCalendar(); }
-  if (tab === 'soa')      { loadSOAData(); }
+  if (tab === 'soa' || tab === 'report') { loadSOAData(); }
 }
 
 // ═══ LOAD TRIPS FROM SHEETS ═══════════════════════════
@@ -1693,8 +1722,9 @@ function loadSOAData() {
     allSOAs = d.soas; soaPayments = d.pays;
     renderSOAMonitor();
   }).catch(function(err) {
-    document.getElementById('soa-list').innerHTML =
-      '<div class="empty-hint">Could not load SOAs.<br>' + esc(err.message) + '</div>';
+    ['soa-list','rep-list'].forEach(function(id) {
+      document.getElementById(id).innerHTML = '<div class="empty-hint">Could not load SOAs.<br>' + esc(err.message) + '</div>';
+    });
     console.error(err);
   });
 }
@@ -1736,7 +1766,7 @@ function parseSoaPeriod(period) {
 
 // ── SOA Coverage Calendar ──
 
-function renderSOAMonitor() { renderOcrMode(); renderPending(); renderSOASummary(); renderSOAChips(); renderSOAList(); }
+function renderSOAMonitor() { renderOcrMode(); renderPending(); renderSOASummary(); renderSOAChips(); renderSOAList(); renderReport(); }
 
 function renderPending() {
   var el = document.getElementById('soa-pending');
@@ -2616,6 +2646,136 @@ function savePayments() {
   }).catch(function(err) {
     hideSaving(); paySaving = false; showToast('❌ Not saved: ' + err.message); console.error(err);
   });
+}
+
+// ═══ YEARLY SUMMARY TAB ═══════════════════════════════
+var repYear = null, repFilter = 'all', repOpen = {};
+var REP_STATES = [['paid','Paid'],['short','Short'],['over','Over'],['unpaid','Unpaid']];
+
+function yearOfSOA(r) {
+  var m = String(r.period).match(/20\d\d/g) || String(r.dateSent).match(/20\d\d/) || String(r.dateReceived).match(/20\d\d/);
+  return m ? m[m.length - 1] : 'No year';
+}
+
+// One entry per SOA number; a number ending in "A" is added to its base number
+function reportGroups() {
+  var map = {};
+  allSOAs.forEach(function(r) {
+    var base = r.soaNum.replace(/A$/i, '');
+    var key = yearOfSOA(r) + '|' + base;
+    var g = map[key] || (map[key] = { num:base, year:yearOfSOA(r), rows:[], lines:[], checks:[], gross:0, net:0, ded:0,
+                                      tax:0, other:0, noDetail:0, balance:0, slipNet:0, open:0 });
+    var i = soaInfo(r);
+    g.rows.push(r);
+    g.gross += i.gross; g.net += i.net; g.ded += i.ded;
+    if (i.noDetail) g.noDetail += i.gross; else g.balance += i.balance;
+    i.lines.forEach(function(p) {
+      g.lines.push(p); g.tax += p.wht; g.other += p.deduction; g.slipNet += p.net;
+      if (g.checks.indexOf(p.checkNo) === -1) g.checks.push(p.checkNo);
+    });
+    r.orNumber.split(',').forEach(function(x) {
+      x = x.trim();
+      if (x && g.checks.indexOf(x) === -1) g.checks.push(x);
+    });
+    if (i.state !== 'paid') g.open++;
+  });
+  return Object.keys(map).map(function(k) {
+    var g = map[k];
+    if (!g.net && !g.ded) g.state = g.open ? 'unpaid' : 'paid';
+    else g.state = classifySOA(g.gross - g.noDetail, g.net, g.ded, 'Pending');
+    return g;
+  });
+}
+
+function reportTotals(list) {
+  var t = { count:list.length, paid:0, short:0, over:0, unpaid:0, gross:0, net:0, tax:0, other:0, unlisted:0, noDetail:0,
+            shortAmt:0, overAmt:0, unpaidAmt:0, rounding:0 };
+  list.forEach(function(g) {
+    t[g.state]++;
+    t.gross += g.gross; t.net += g.net; t.tax += g.tax; t.other += g.other; t.noDetail += g.noDetail;
+    t.unlisted += g.ded - g.tax - g.other;
+    if (g.state === 'short') t.shortAmt += g.balance;
+    else if (g.state === 'over') t.overAmt -= g.balance;
+    else if (g.state === 'unpaid') t.unpaidAmt += g.balance;
+    else t.rounding += g.balance;
+  });
+  return t;
+}
+
+function setRepYear(y) { repYear = y; repOpen = {}; renderReport(); }
+function setRepFilter(f) { repFilter = repFilter === f ? 'all' : f; renderReport(); }
+function toggleRep(num) { repOpen[num] = !repOpen[num]; renderReportList(); }
+
+function renderReport() {
+  var groups = reportGroups();
+  var years = groups.map(function(g){ return g.year; })
+    .filter(function(y, i, a){ return a.indexOf(y) === i; }).sort().reverse();
+  if (years.indexOf(repYear) === -1) repYear = years[0] || null;
+  var head = document.getElementById('rep-head');
+  if (!repYear) { head.innerHTML = ''; document.getElementById('rep-list').innerHTML = '<div class="empty-hint">No SOA yet.</div>'; return; }
+
+  var t = reportTotals(groups.filter(function(g){ return g.year === repYear; }));
+  function row(label, val, cls, strong) {
+    return '<div class="kv rep-kv' + (strong ? ' strong' : '') + '"><span>' + label + '</span><b' + (cls ? ' style="color:var(--' + cls + ')"' : '') + '>' + money(val) + '</b></div>';
+  }
+  var pend = pendingPays(soaPayments).filter(function(p){ return p.checkDate.slice(0, 4) === repYear; });
+
+  head.innerHTML =
+      '<div class="chip-row">' + years.map(function(y) {
+        return '<button class="chip' + (y === repYear ? ' active' : '') + '" onclick="setRepYear(\'' + y + '\')">' + y + '</button>';
+      }).join('') + '</div>'
+    + '<div class="rep-counts">' + REP_STATES.map(function(s) {
+        return '<button class="rep-count ' + s[0] + (repFilter === s[0] ? ' active' : '') + '" onclick="setRepFilter(\'' + s[0] + '\')"><b>' + t[s[0]] + '</b><span>' + s[1] + '</span></button>';
+      }).join('') + '</div>'
+    + '<div class="link-sub">Received payment: <b>' + (t.count - t.unpaid) + ' of ' + t.count + '</b> SOA. Tap a box to filter.</div>'
+    + (pend.length ? '<div class="link-card"><div class="link-sub" style="margin:0">⚠ ' + pend.length + ' line(s), Net ' + money(pend.reduce(function(a,p){ return a + p.net; }, 0))
+        + ', are under Needs correction and NOT included below.</div></div>' : '')
+    + '<div class="neu-card" style="padding:14px"><div class="card-title" style="margin-bottom:8px">Totals ' + esc(repYear) + '</div>'
+    + row('Gross (SOA)', t.gross, '', true)
+    + row('Net received', t.net, 'green')
+    + row('Tax (WHT)', t.tax, 'red')
+    + (t.other ? row('Other deductions', t.other, 'red') : '')
+    + (t.unlisted ? row('Deductions without slip detail', t.unlisted, 'red') : '')
+    + (t.noDetail ? row('Marked paid, no amounts', t.noDetail) : '')
+    + (t.shortAmt ? row('Short', t.shortAmt, 'orange') : '')
+    + (t.unpaidAmt ? row('Unpaid', t.unpaidAmt, 'orange') : '')
+    + (t.overAmt ? row('Less: Over', t.overAmt, 'purple') : '')
+    + (t.rounding ? row('Rounding', t.rounding) : '')
+    + '<div class="slip-meta" style="margin-top:8px">The amounts under Gross add up to it' + (t.overAmt ? ' once Over is subtracted' : '') + '. Year is taken from the SOA period.</div></div>';
+  renderReportList();
+}
+
+function renderReportList() {
+  var q = (document.getElementById('rep-search').value || '').trim().toLowerCase();
+  var list = reportGroups().filter(function(g) {
+    return g.year === repYear && (repFilter === 'all' || g.state === repFilter)
+      && (!q || (g.num + ' ' + g.checks.join(' ')).toLowerCase().indexOf(q) > -1);
+  }).sort(function(a, b){ return a.num.localeCompare(b.num, undefined, { numeric:true }); });
+  var el = document.getElementById('rep-list');
+  if (!list.length) { el.innerHTML = '<div class="empty-hint">No SOA in this list.</div>'; return; }
+
+  el.innerHTML = '<div class="slip-card"><div class="slip-row slip-th"><div>SOA #</div><div>Gross</div><div>Tax</div><div>Net</div></div>'
+    + list.map(function(g) {
+      var cls = { paid:'good', short:'warn', over:'over', unpaid:'skip' }[g.state];
+      var label = SOA_STATE[g.state].label + (g.state === 'short' || g.state === 'over' ? ' ' + money(Math.abs(g.balance)) : '');
+      var detail = '';
+      if (repOpen[g.num]) {
+        detail = '<div class="rep-detail">'
+          + g.rows.map(function(r){ return '<div>' + (g.rows.length > 1 ? '<b>' + esc(r.soaNum) + '</b> · ' + formatCurrency(r.grandTotal) + ' · ' : '') + esc(r.period || 'No period') + '</div>'; }).join('')
+          + (g.lines.length ? g.lines.map(function(p) {
+              return '<div class="rep-line"><b>' + esc(p.invoice) + '</b> · Check ' + esc(p.checkNo) + ' · ' + esc(p.checkDate)
+                + '<br>Gross ' + plain(p.gross) + ' · Tax ' + plain(p.wht) + (p.deduction ? ' · Other ' + plain(p.deduction) : '') + ' · Net ' + plain(p.net) + '</div>';
+            }).join('') : '<div class="rep-line">No slip lines recorded.</div>')
+          + (g.ded - g.tax - g.other ? '<div class="rep-line">Deductions without slip detail: ' + money(g.ded - g.tax - g.other) + '</div>' : '')
+          + (g.lines.length && !near(g.slipNet, g.net) ? '<div class="pay-msg" style="color:var(--orange)">⚠ Slip lines add up to Net ' + money(g.slipNet) + ' but the SOA record says ' + money(g.net) + '</div>' : '')
+          + '<button class="icon-btn" style="margin-top:8px" onclick="event.stopPropagation();openSOADetail(' + g.rows[0].rowIndex + ')">Open / edit SOA</button></div>';
+      }
+      return '<div class="slip-line rep-item ' + cls + '" data-num="' + esc(g.num) + '" onclick="toggleRep(this.dataset.num)">'
+        + '<div class="rep-num">SOA ' + esc(g.num) + '</div>'
+        + '<div class="slip-row"><div class="slip-note">' + label + '</div><div>' + plain(g.gross) + '</div><div class="slip-tax">' + plain(g.tax) + '</div><div class="slip-net">' + plain(g.net) + '</div></div>'
+        + '<div class="slip-meta">' + (g.checks.length ? 'Check ' + esc(g.checks.join(', ')) : 'No check number') + '</div>'
+        + detail + '</div>';
+    }).join('') + '</div>';
 }
 
 // ═══ API ══════════════════════════════════════════════
