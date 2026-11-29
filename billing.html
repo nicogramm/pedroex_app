@@ -768,8 +768,7 @@ function processFiles() {
 }
 // ═══ PARSE SOA EXCEL ══════════════════════════════════
 // Rows are never dropped silently: every skipped row is listed in `skipped`
-// (with row # and reason), and a badly formatted shipment # is kept as
-// "invalid" so you can see it instead of it being discarded.
+// (with row # and reason). The shipment # is kept as written.
 function parseSOAExcel(arrayBuffer, fileName) {
   // raw:true keeps numbers as numbers and dates as Excel serial numbers
   var wb = XLSX.read(arrayBuffer, { type:'array', raw:true });
@@ -873,7 +872,7 @@ function parseSOAExcel(arrayBuffer, fileName) {
       date:        parsedDate,
       plate:       plateRaw,
       truck:       truckCode,
-      shipNum:     shipNum,            // as written in the SOA — may be wrong (see isValidShipNum)
+      shipNum:     shipNum,            // as written in the SOA
       shipCostNum: txt(row, colShipCost),
       dest:        txt(row, colDest),
       type:        txt(row, colType),
@@ -941,10 +940,8 @@ function extractTruckCode(plate) {
 }
 
 // ═══ SHIPMENT # RULES ═════════════════════════════════
-// Current standard: 7 digits. Change SHIP_DIGITS if it changes again.
-// No required prefix (e.g. 100…) — only the length and digits-only are checked.
-var SHIP_DIGITS = 7;
-function isValidShipNum(s) { return new RegExp('^\\d{' + SHIP_DIGITS + '}$').test(String(s == null ? '' : s)); }
+// The SOA number is taken as written: no length or character check.
+function hasShipNum(s) { return String(s == null ? '' : s).trim() !== ''; }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
 function dayDiff(a, b) { return Math.round((new Date(a+'T00:00:00') - new Date(b+'T00:00:00')) / 86400000); }
 function tripPeso(v) { var n = parseFloat(String(v == null ? '' : v).replace(/[₱,\s]/g, '')); return isNaN(n) ? 0 : n; }
@@ -967,15 +964,15 @@ function osaDistance(a, b) {
 // ═══ MATCHING ENGINE ══════════════════════════════════
 //
 // Principles:
-//  • The SOA is NOT always right (it is prepared in-house). So an SOA # that is not
-//    {SHIP_DIGITS} digits is "invalid" and is NEVER written to Trips until corrected.
+//  • The SOA # is accepted as written, whatever its length. Only a repeated # within
+//    the same upload is held back ("invalid"), to avoid billing it twice.
 //  • One-to-one: a trip can be claimed by only ONE SOA row.
 //  • A "typo" is a 1-digit difference only, and the trip's number must not be the legitimate
 //    number of another row in the same SOA (numbers are close together and were being mixed up).
 //  • Trips with Billed = Yes are not touched (an exact # match is reported as "already billed").
 //
 // Phases (each phase runs over all rows before the next):
-//   0  format / duplicate within the SOA
+//   0  duplicate within the SOA
 //   1  already in Billing Statement → "billed"
 //   2  manual link you selected
 //   3  exact ship# + same truck
@@ -1035,13 +1032,6 @@ function runMatching(files, trips, ctx) {
 
   // ── Phase 0: format and duplicates ──
   ordered.forEach(function(r) {
-    if (!isValidShipNum(r.num)) {
-      r.status = 'invalid';
-      r.invalidReason = /^\d+$/.test(r.num)
-        ? 'Number is not ' + SHIP_DIGITS + ' digits (it has ' + r.num.length + '). The standard is now ' + SHIP_DIGITS + ' digits — the SOA is wrong.'
-        : 'Number contains letters or symbols — it must be ' + SHIP_DIGITS + ' digits only.';
-      return;
-    }
     if (seen[r.num]) { r.status = 'invalid'; r.invalidReason = 'Duplicate number — also on SOA row ' + seen[r.num] + '.'; return; }
     seen[r.num] = r.soaRow.xlRow; soaNums[r.num] = true;
   });
@@ -1175,11 +1165,11 @@ function runMatching(files, trips, ctx) {
       r.flags.push({ lvl:'warn', t:'Rate: SOA ' + formatCurrency(r.soaRow.rate) + ' ≠ Trips ' + formatCurrency(tr) });
   });
   var byT = {};
-  results.forEach(function(r) { if (isValidShipNum(r.num)) (byT[r.soaRow.truck] = byT[r.soaRow.truck] || []).push(r); });
+  results.forEach(function(r) { if (/^\d+$/.test(r.num)) (byT[r.soaRow.truck] = byT[r.soaRow.truck] || []).push(r); });
   Object.keys(byT).forEach(function(k) {
     var arr = byT[k].sort(function(a, b){ return a.soaRow.date.localeCompare(b.soaRow.date) || a.soaRow.xlRow - b.soaRow.xlRow; });
     for (var i = 1; i < arr.length; i++) {
-      if (parseInt(arr[i].num, 10) < parseInt(arr[i-1].num, 10))
+      if (arr[i].num.length === arr[i-1].num.length && parseInt(arr[i].num, 10) < parseInt(arr[i-1].num, 10))
         arr[i].flags.push({ lvl:'warn', t:'# is lower than the previous row (' + arr[i-1].num + ') — possibly wrong.' });
     }
   });
@@ -1191,8 +1181,8 @@ function runMatching(files, trips, ctx) {
 // Always show the full number: first 3 faded, last 4 bold. Tap to copy.
 function fmtShip(n) {
   n = String(n == null ? '' : n);
-  if (isValidShipNum(n)) {
-    var cut = n.length - 4;
+  if (hasShipNum(n)) {
+    var cut = Math.max(0, n.length - 4);
     return '<span class="sn" data-n="' + esc(n) + '"><span class="sn-d">' + esc(n.slice(0, cut)) + '</span>' + esc(n.slice(cut)) + '</span>';
   }
   return '<span class="sn bad" data-n="' + esc(n) + '">' + esc(n || '(blank)') + '</span>';
@@ -1233,7 +1223,7 @@ function actLink(i) {
 function actSetNum(i) {
   var inp = document.getElementById('num-' + i);
   var v = (inp && inp.value || '').replace(/\s+/g, '');
-  if (!isValidShipNum(v)) { showToast('Must be ' + SHIP_DIGITS + ' digits'); return; }
+  if (!hasShipNum(v)) { showToast('Enter the shipment #'); return; }
   setDecision(i, { num:v });
 }
 
@@ -1295,7 +1285,7 @@ function attnCard(r, i) {
   } else if (r.status === 'invalid') {
     h += '<div class="rv-reason"><b>❌ ' + esc(r.invalidReason) + '</b><br>It will not be written to Trips until corrected.</div>';
     if (r.candidates.length) h += '<div class="rv-meta">Possible trips: ' + r.candidates.slice(0, 3).map(function(t){ return esc(tripLabel(t)); }).join(' &nbsp;|&nbsp; ') + '</div>';
-    if (isAdmin) h += '<div class="rv-actions"><input class="fi" id="num-' + i + '" inputmode="numeric" maxlength="' + SHIP_DIGITS + '" placeholder="Correct ' + SHIP_DIGITS + '-digit #" style="flex:2;min-width:140px;padding:10px 12px;font-size:14px"><button class="rv-btn go" onclick="actSetNum(' + i + ')">Use</button></div>'
+    if (isAdmin) h += '<div class="rv-actions"><input class="fi" id="num-' + i + '" inputmode="numeric" placeholder="Correct shipment #" style="flex:2;min-width:140px;padding:10px 12px;font-size:14px"><button class="rv-btn go" onclick="actSetNum(' + i + ')">Use</button></div>'
       + '<div class="rv-meta" style="margin-top:6px">The app does not change the original Excel — correct it there too.</div>';
   } else {
     h += '<div class="rv-reason">' + esc(r.diagnosis) + '</div>';
