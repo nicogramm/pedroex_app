@@ -344,10 +344,26 @@ body.dark .deduction-item{border-bottom-color:rgba(255,255,255,0.04)}
 .rep-count.active{border-color:currentColor;color:var(--text)}
 .rep-kv{font-size:13px;color:var(--text);padding:4px 0}
 .rep-kv.strong{border-bottom:2px solid var(--text3);padding-bottom:8px;margin-bottom:4px;font-size:15px}
+.rep-scroll{overflow-x:auto;background:var(--bg2);border-radius:12px;-webkit-overflow-scrolling:touch}
+.rep-table{border-collapse:collapse;width:100%;font-size:10.5px;color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap}
+.rep-table th,.rep-table td{padding:9px 5px;text-align:right;border-bottom:1px solid var(--bg)}
+.rep-table th{position:sticky;left:0;background:var(--bg2);text-align:left;font-weight:700;z-index:1;border-left:4px solid transparent}
+.rep-table thead th,.rep-table thead td{font-size:9px;font-weight:700;text-transform:uppercase;color:var(--text3)}
+.rep-table tfoot th,.rep-table tfoot td{font-weight:700;border-top:2px solid var(--text3);border-bottom:none}
+.rep-table .checks{text-align:left;padding-left:12px}
+.rep-table td.zero{color:var(--text3)}
+.rep-table td.net{color:var(--green);font-weight:700}
+.rep-table td.tax{color:var(--red)}
+.rep-table td.short{color:var(--orange);font-weight:700}
+.rep-table td.over{color:var(--purple);font-weight:700}
+.rep-table td.unpaid{color:var(--blue);font-weight:700}
 .rep-item{cursor:pointer}
-.rep-num{font-size:12px;font-weight:700;color:var(--text);margin-bottom:2px}
-.slip-line.over{border-left-color:var(--purple)}
-.slip-line.over .slip-note{color:var(--purple)}
+.rep-item.paid th{border-left-color:var(--green)}
+.rep-item.short th{border-left-color:var(--orange)}
+.rep-item.over th{border-left-color:var(--purple)}
+.rep-item.unpaid th{border-left-color:var(--blue)}
+.rep-table tr.rep-open td{text-align:left;white-space:normal;padding:0}
+.rep-open .rep-detail{position:sticky;left:0;width:calc(100vw - 48px);max-width:440px;padding:4px 10px 12px;margin:0}
 .rep-detail{margin-top:8px;font-size:11px;color:var(--text2);line-height:1.6}
 .rep-line{border-top:1px solid var(--bg2);padding-top:4px;margin-top:4px}
 .kv{display:flex;justify-content:space-between;align-items:center;gap:8px}
@@ -2814,28 +2830,56 @@ function renderReportList() {
   var el = document.getElementById('rep-list');
   if (!list.length) { el.innerHTML = '<div class="empty-hint">No SOA in this list.</div>'; return; }
 
-  el.innerHTML = '<div class="slip-card"><div class="slip-row slip-th"><div>SOA #</div><div>Gross</div><div>Tax</div><div>Net</div></div>'
-    + list.map(function(g) {
-      var cls = { paid:'good', short:'warn', over:'over', unpaid:'skip' }[g.state];
-      var label = SOA_STATE[g.state].label + (g.state === 'short' || g.state === 'over' ? ' ' + money(Math.abs(g.balance)) : '');
-      var detail = '';
-      if (repOpen[g.num]) {
-        detail = '<div class="rep-detail">'
-          + g.rows.map(function(r){ return '<div>' + (g.rows.length > 1 ? '<b>' + esc(r.soaNum) + '</b> · ' + formatCurrency(r.grandTotal) + ' · ' : '') + esc(r.period || 'No period') + '</div>'; }).join('')
-          + (g.lines.length ? g.lines.map(function(p) {
-              return '<div class="rep-line"><b>' + esc(p.invoice) + '</b> · Check ' + esc(p.checkNo) + ' · ' + esc(p.checkDate)
-                + '<br>Gross ' + plain(p.gross) + ' · Tax ' + plain(p.wht) + (p.deduction ? ' · Other ' + plain(p.deduction) : '') + ' · Net ' + plain(p.net) + '</div>';
-            }).join('') : '<div class="rep-line">No slip lines recorded.</div>')
-          + (g.ded - g.tax - g.other ? '<div class="rep-line">Deductions without slip detail: ' + money(g.ded - g.tax - g.other) + '</div>' : '')
-          + (g.lines.length && !near(g.slipNet, g.net) ? '<div class="pay-msg" style="color:var(--orange)">⚠ Slip lines add up to Net ' + money(g.slipNet) + ' but the SOA record says ' + money(g.net) + '</div>' : '')
-          + '<button class="icon-btn" style="margin-top:8px" onclick="event.stopPropagation();openSOADetail(' + g.rows[0].rowIndex + ')">Open / edit SOA</button></div>';
-      }
-      return '<div class="slip-line rep-item ' + cls + '" data-num="' + esc(g.num) + '" onclick="toggleRep(this.dataset.num)">'
-        + '<div class="rep-num">SOA ' + esc(g.num) + '</div>'
-        + '<div class="slip-row"><div class="slip-note">' + label + '</div><div>' + plain(g.gross) + '</div><div class="slip-tax">' + plain(g.tax) + '</div><div class="slip-net">' + plain(g.net) + '</div></div>'
-        + '<div class="slip-meta">' + (g.checks.length ? 'Check ' + esc(g.checks.join(', ')) : 'No check number') + '</div>'
-        + detail + '</div>';
-    }).join('') + '</div>';
+  // Common prefix (e.g. "501466_") goes in the header so the columns fit a phone
+  var prefix = (list[0].num.match(/^\d+_/) || [''])[0];
+  if (!list.every(function(g){ return g.num.indexOf(prefix) === 0; })) prefix = '';
+  var cols = [
+    ['Gross', '', function(g){ return g.gross; }],
+    ['Net', 'net', function(g){ return g.net; }],
+    ['Tax', 'tax', function(g){ return g.tax; }],
+    ['Short', 'short', function(g){ return g.state === 'short' ? g.balance : 0; }],
+    ['Over', 'over', function(g){ return g.state === 'over' ? -g.balance : 0; }],
+    ['Unpaid', 'unpaid', function(g){ return g.state === 'unpaid' ? g.balance : 0; }]
+  ];
+  // Deductions that are not withholding tax get their own column only when there are any
+  if (list.some(function(g){ return g.ded - g.tax; })) cols.splice(3, 0, ['Other ded.', 'tax', function(g){ return g.ded - g.tax; }]);
+  function cellVal(c) { return c ? plain(c) : '–'; }
+
+  var rows = list.map(function(g) {
+    var noAmounts = g.noDetail > 0;
+    var html = '<tr class="rep-item ' + g.state + '" data-num="' + esc(g.num) + '" onclick="toggleRep(this.dataset.num)">'
+      + '<th>' + esc(g.num.slice(prefix.length)) + (noAmounts ? ' *' : '') + '</th>'
+      + cols.map(function(c){ var v = c[2](g); return '<td class="' + (v ? c[1] : 'zero') + '">' + cellVal(v) + '</td>'; }).join('')
+      + '<td class="checks">' + (g.checks.length ? esc(g.checks.join(', ')) : '–') + '</td></tr>';
+    if (repOpen[g.num]) html += '<tr class="rep-open"><td colspan="' + (cols.length + 2) + '">' + repDetail(g) + '</td></tr>';
+    return html;
+  }).join('');
+
+  var totals = cols.map(function(c) {
+    var v = list.reduce(function(a, g){ return a + c[2](g); }, 0);
+    return '<td class="' + (v ? c[1] : 'zero') + '">' + cellVal(v) + '</td>';
+  }).join('');
+
+  var old = el.querySelector('.rep-scroll'), left = old ? old.scrollLeft : 0;
+  el.innerHTML = '<div class="rep-scroll"><table class="rep-table"><thead><tr><th>' + (prefix ? esc(prefix) : 'SOA #') + '</th>'
+    + cols.map(function(c){ return '<td>' + c[0] + '</td>'; }).join('') + '<td class="checks">Check No.</td></tr></thead>'
+    + '<tbody>' + rows + '</tbody>'
+    + '<tfoot><tr><th>Total ' + list.length + '</th>' + totals + '<td></td></tr></tfoot></table></div>'
+    + '<div class="slip-meta" style="margin-top:8px">Swipe sideways to see more columns. Tap a row for details.'
+    + (list.some(function(g){ return g.noDetail > 0; }) ? ' * marked paid with no amounts.' : '') + '</div>';
+  el.querySelector('.rep-scroll').scrollLeft = left;
+}
+
+function repDetail(g) {
+  return '<div class="rep-detail"><b>SOA ' + esc(g.num) + '</b> · ' + SOA_STATE[g.state].label
+    + g.rows.map(function(r){ return '<div>' + (g.rows.length > 1 ? '<b>' + esc(r.soaNum) + '</b> · ' + formatCurrency(r.grandTotal) + ' · ' : '') + esc(r.period || 'No period') + '</div>'; }).join('')
+    + (g.lines.length ? g.lines.map(function(p) {
+        return '<div class="rep-line"><b>' + esc(p.invoice) + '</b> · Check ' + esc(p.checkNo) + ' · ' + esc(p.checkDate)
+          + '<br>Gross ' + plain(p.gross) + ' · Tax ' + plain(p.wht) + (p.deduction ? ' · Other ' + plain(p.deduction) : '') + ' · Net ' + plain(p.net) + '</div>';
+      }).join('') : '<div class="rep-line">No slip lines recorded.</div>')
+    + (g.ded - g.tax - g.other ? '<div class="rep-line">Deductions without slip detail: ' + money(g.ded - g.tax - g.other) + '</div>' : '')
+    + (g.lines.length && !near(g.slipNet, g.net) ? '<div class="pay-msg" style="color:var(--orange)">⚠ Slip lines add up to Net ' + money(g.slipNet) + ' but the SOA record says ' + money(g.net) + '</div>' : '')
+    + '<button class="icon-btn" style="margin-top:8px" onclick="event.stopPropagation();openSOADetail(' + g.rows[0].rowIndex + ')">Open / edit SOA</button></div>';
 }
 
 // ═══ API ══════════════════════════════════════════════
